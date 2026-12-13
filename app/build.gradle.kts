@@ -1,0 +1,105 @@
+import groovy.json.JsonSlurper
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+}
+
+@Suppress("UNCHECKED_CAST")
+val versionInfo: Map<String, Any> = run {
+    val file = rootProject.file("version-info.json")
+    if (file.exists()) {
+        JsonSlurper().parse(file) as Map<String, Any>
+    } else {
+        emptyMap()
+    }
+}
+
+val appVersionCode: Int = (versionInfo["versionCode"] as? Number)?.toInt() ?: 1
+val appVersionName: String = (versionInfo["versionName"] as? String)?.ifBlank { "1.0.0" } ?: "1.0.0"
+val appDebugVersion: String = (versionInfo["debugVersion"] as? String)?.ifBlank { "$appVersionName-debug" } ?: "$appVersionName-debug"
+val appReleaseVersion: String = (versionInfo["releaseVersion"] as? String)?.ifBlank { appVersionName } ?: appVersionName
+val appGithubUrl: String = (versionInfo["githubUrl"] as? String)?.ifBlank { "https://github.com/SourceH" } ?: "https://github.com/SourceH"
+
+fun escapeBuildConfig(value: String): String =
+    value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+android {
+    namespace = "com.example.nbanbe"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.example.nbanbe"
+        minSdk = 29
+        targetSdk = 35
+        versionCode = appVersionCode
+        versionName = appVersionName
+
+        buildConfigField("String", "DEBUG_VERSION", "\"${escapeBuildConfig(appDebugVersion)}\"")
+        buildConfigField("String", "RELEASE_VERSION", "\"${escapeBuildConfig(appReleaseVersion)}\"")
+        buildConfigField("String", "GITHUB_URL", "\"${escapeBuildConfig(appGithubUrl)}\"")
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildTypes {
+        debug {
+            buildConfigField("String", "BUILD_CHANNEL", "\"Debug\"")
+            buildConfigField("String", "ACTIVE_VERSION", "\"${escapeBuildConfig(appDebugVersion)}\"")
+        }
+        release {
+            isMinifyEnabled = false
+            // Uses debug keystore by default so release APK is immediately installable;
+            // swap to a custom release signingConfig when publishing to a store.
+            signingConfig = signingConfigs.getByName("debug")
+            buildConfigField("String", "BUILD_CHANNEL", "\"Release\"")
+            buildConfigField("String", "ACTIVE_VERSION", "\"${escapeBuildConfig(appReleaseVersion)}\"")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.activity.compose)
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.ui)
+    implementation(libs.androidx.ui.graphics)
+    implementation(libs.androidx.ui.tooling.preview)
+    implementation(libs.androidx.material3)
+    implementation(libs.androidx.material.icons.extended)
+    implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.media)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.okhttp)
+    implementation(libs.mozilla.geckoview)
+
+    debugImplementation(libs.androidx.ui.tooling)
+}

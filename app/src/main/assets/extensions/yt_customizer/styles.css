@@ -1,0 +1,351 @@
+/* ==========================================================================
+ * nbanbe YouTube Customizer - Granular UI Filtering & PiP/MiniPlayer Isolation
+ * ========================================================================== */
+
+/* Eliminate initial white document flash on new GeckoSessions */
+html,
+body {
+  background-color: #0f0f0f !important;
+}
+
+/* --------------------------------------------------------------------------
+ * 0. Video-Only Isolation Mode (PiP & In-App Mini Player)
+ * -------------------------------------------------------------------------- */
+html[data-ytb-video-only="true"],
+html[data-ytb-video-only="true"] body {
+  overflow: hidden !important;
+  background: #000000 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+html[data-ytb-video-only="true"] ytm-mobile-topbar-renderer,
+html[data-ytb-video-only="true"] ytm-searchbox,
+html[data-ytb-video-only="true"] .searchbox-dropdown,
+html[data-ytb-video-only="true"] ytm-searchbox-suggestions,
+html[data-ytb-video-only="true"] .sbdd_b,
+html[data-ytb-video-only="true"] ytm-pivot-bar-renderer,
+html[data-ytb-video-only="true"] ytm-watch-next-secondary-results-renderer,
+html[data-ytb-video-only="true"] ytm-single-column-watch-next-results-renderer,
+html[data-ytb-video-only="true"] ytm-engagement-panel-section-list-renderer,
+html[data-ytb-video-only="true"] ytm-comment-section-renderer,
+html[data-ytb-video-only="true"] ytm-item-section-renderer,
+html[data-ytb-video-only="true"] .player-controls-content,
+html[data-ytb-video-only="true"] .ytp-chrome-top,
+html[data-ytb-video-only="true"] .ytp-chrome-bottom,
+html[data-ytb-video-only="true"] .ytp-gradient-top,
+html[data-ytb-video-only="true"] .ytp-gradient-bottom,
+html[data-ytb-video-only="true"] ytm-custom-control,
+html[data-ytb-video-only="true"] ytm-reel-player-overlay-renderer,
+html[data-ytb-video-only="true"] reel-player-overlay-renderer,
+html[data-ytb-video-only="true"] ytm-reel-player-header-renderer,
+html[data-ytb-video-only="true"] .reel-player-overlay-actions {
+  display: none !important;
+}
+
+html[data-ytb-video-only="true"] #player-container-id {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  transform: none !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  display: block !important;
+  background: #000000 !important;
+  overflow: hidden !important;
+  z-index: 2147483640 !important;
+}
+
+html[data-ytb-video-only="true"] #player,
+html[data-ytb-video-only="true"] ytm-player,
+html[data-ytb-video-only="true"] #movie_player,
+html[data-ytb-video-only="true"] .html5-video-player,
+html[data-ytb-video-only="true"] .html5-video-container {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  transform: none !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  display: block !important;
+  background: transparent !important;
+  overflow: hidden !important;
+}
+
+html[data-ytb-video-only="true"] video {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  object-fit: contain !important;
+  transform: none !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  display: block !important;
+  background: transparent !important;
+  z-index: 2147483647 !important;
+}
+
+/* --------------------------------------------------------------------------
+ * 0a. Clean Landscape Watch Mode: hide YouTube logo/search/more header bar
+ * -------------------------------------------------------------------------- */
+@media (orientation: landscape) {
+  html[data-ytb-page="watch"] ytm-mobile-topbar-renderer,
+  html[data-ytb-page="watch"] ytm-pivot-bar-renderer {
+    display: none !important;
+  }
+
+  html[data-ytb-page="watch"] #player-container-id {
+    top: 0 !important;
+  }
+}
+
+/* --------------------------------------------------------------------------
+ * 0b. Fix Search Overlay: prevent underlying chip/category bar from bleeding through
+ * -------------------------------------------------------------------------- */
+html[data-ytb-searching="true"] ytm-feed-filter-chip-bar-renderer,
+html[data-ytb-searching="true"] ytm-related-chip-cloud-renderer,
+html[data-ytb-searching="true"] .related-chips-slot-wrapper,
+html[data-ytb-searching="true"] .chip-bar-container {
+  display: none !important;
+  visibility: hidden !important;
+}
+
+ytm-mobile-topbar-renderer[mode="searching"],
+.searchbox-dropdown,
+ytm-searchbox-suggestions {
+  z-index: 9999 !important;
+}
+
+/* SponsorBlock subtle skip toast */
+#ytb-sb-toast {
+  position: fixed !important;
+  left: 12px !important;
+  bottom: 72px !important;
+  z-index: 2147483630 !important;
+  padding: 6px 12px !important;
+  border-radius: 16px !important;
+  background: rgba(18, 18, 18, 0.88) !important;
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  color: #ffffff !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  pointer-events: none !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45) !important;
+}
+
+/* --------------------------------------------------------------------------
+ * 1. Granular Shorts Filtering (direct tags + lightweight classes - NO slow :has()!)
+ * -------------------------------------------------------------------------- */
+
+/* 1a. Bottom Navigation Bar Shorts Tab */
+html[data-ytb-show-shorts-nav="false"] ytm-pivot-bar-item-renderer[data-ytb-shorts-nav="1"],
+html[data-ytb-show-shorts-nav="false"] ytd-mini-guide-entry-renderer[aria-label="Shorts"] {
+  display: none !important;
+}
+
+/* 1b. Home Feed Shorts */
+html[data-ytb-page="home"][data-ytb-show-shorts-home="false"] ytm-reel-shelf-renderer,
+html[data-ytb-page="home"][data-ytb-show-shorts-home="false"] reel-shelf-renderer,
+html[data-ytb-page="home"][data-ytb-show-shorts-home="false"] ytm-shorts-lockup-view-model,
+html[data-ytb-page="home"][data-ytb-show-shorts-home="false"] ytm-shorts-lockup-view-model-v2,
+html[data-ytb-page="home"][data-ytb-show-shorts-home="false"] [data-ytb-shorts="1"] {
+  display: none !important;
+}
+
+/* 1c. Search Results Shorts */
+html[data-ytb-page="search"][data-ytb-show-shorts-search="false"] ytm-reel-shelf-renderer,
+html[data-ytb-page="search"][data-ytb-show-shorts-search="false"] reel-shelf-renderer,
+html[data-ytb-page="search"][data-ytb-show-shorts-search="false"] ytm-shorts-lockup-view-model,
+html[data-ytb-page="search"][data-ytb-show-shorts-search="false"] ytm-shorts-lockup-view-model-v2,
+html[data-ytb-page="search"][data-ytb-show-shorts-search="false"] [data-ytb-shorts="1"] {
+  display: none !important;
+}
+
+/* 1d. Channel Page Shorts */
+html[data-ytb-page="channel"][data-ytb-show-shorts-channel="false"] ytm-reel-shelf-renderer,
+html[data-ytb-page="channel"][data-ytb-show-shorts-channel="false"] reel-shelf-renderer,
+html[data-ytb-page="channel"][data-ytb-show-shorts-channel="false"] ytm-shorts-lockup-view-model,
+html[data-ytb-page="channel"][data-ytb-show-shorts-channel="false"] ytm-shorts-lockup-view-model-v2,
+html[data-ytb-page="channel"][data-ytb-show-shorts-channel="false"] [data-ytb-shorts="1"],
+html[data-ytb-page="channel"][data-ytb-show-shorts-channel="false"] [data-ytb-channel-shorts-tab="1"] {
+  display: none !important;
+}
+
+/* 1e. Subscriptions Feed Shorts */
+html[data-ytb-page="subscriptions"][data-ytb-show-shorts-subs="false"] ytm-reel-shelf-renderer,
+html[data-ytb-page="subscriptions"][data-ytb-show-shorts-subs="false"] reel-shelf-renderer,
+html[data-ytb-page="subscriptions"][data-ytb-show-shorts-subs="false"] ytm-shorts-lockup-view-model,
+html[data-ytb-page="subscriptions"][data-ytb-show-shorts-subs="false"] ytm-shorts-lockup-view-model-v2,
+html[data-ytb-page="subscriptions"][data-ytb-show-shorts-subs="false"] [data-ytb-shorts="1"] {
+  display: none !important;
+}
+
+/* --------------------------------------------------------------------------
+ * 2. Granular Community Posts (게시물) Filtering (false = 숨김, true = 표시)
+ * -------------------------------------------------------------------------- */
+
+/* 2a. Home Feed Posts */
+html[data-ytb-page="home"][data-ytb-show-posts-home="false"] ytm-backstage-post-thread-renderer,
+html[data-ytb-page="home"][data-ytb-show-posts-home="false"] ytm-backstage-post-renderer,
+html[data-ytb-page="home"][data-ytb-show-posts-home="false"] ytm-post-shelf-renderer,
+html[data-ytb-page="home"][data-ytb-show-posts-home="false"] [data-ytb-post="1"] {
+  display: none !important;
+}
+
+/* 2b. Subscriptions Feed Posts */
+html[data-ytb-page="subscriptions"][data-ytb-show-posts-subs="false"] ytm-backstage-post-thread-renderer,
+html[data-ytb-page="subscriptions"][data-ytb-show-posts-subs="false"] ytm-backstage-post-renderer,
+html[data-ytb-page="subscriptions"][data-ytb-show-posts-subs="false"] ytm-post-shelf-renderer,
+html[data-ytb-page="subscriptions"][data-ytb-show-posts-subs="false"] [data-ytb-post="1"] {
+  display: none !important;
+}
+
+/* 2c. Search Results Posts */
+html[data-ytb-page="search"][data-ytb-show-posts-search="false"] ytm-backstage-post-thread-renderer,
+html[data-ytb-page="search"][data-ytb-show-posts-search="false"] ytm-backstage-post-renderer,
+html[data-ytb-page="search"][data-ytb-show-posts-search="false"] ytm-post-shelf-renderer,
+html[data-ytb-page="search"][data-ytb-show-posts-search="false"] [data-ytb-post="1"] {
+  display: none !important;
+}
+
+/* 2d. Channel Page Posts */
+html[data-ytb-page="channel"][data-ytb-show-posts-channel="false"] ytm-backstage-post-thread-renderer,
+html[data-ytb-page="channel"][data-ytb-show-posts-channel="false"] ytm-backstage-post-renderer,
+html[data-ytb-page="channel"][data-ytb-show-posts-channel="false"] ytm-post-shelf-renderer,
+html[data-ytb-page="channel"][data-ytb-show-posts-channel="false"] [data-ytb-post="1"],
+html[data-ytb-page="channel"][data-ytb-show-posts-channel="false"] [data-ytb-channel-posts-tab="1"] {
+  display: none !important;
+}
+
+/* --------------------------------------------------------------------------
+ * 3. Comments Removal (Specific comment components ONLY - keeps action bar!)
+ * -------------------------------------------------------------------------- */
+html[data-ytb-hide-comments="true"] ytm-comment-section-renderer,
+html[data-ytb-hide-comments="true"] ytm-comments-entry-point-header-renderer,
+html[data-ytb-hide-comments="true"] ytm-comments-entry-point-teaser-renderer,
+html[data-ytb-hide-comments="true"] ytm-item-section-renderer[section-identifier="comment-item-section"],
+html[data-ytb-hide-comments="true"] ytm-item-section-renderer[section-identifier="comments-entry-point"],
+html[data-ytb-hide-comments="true"] ytm-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"],
+html[data-ytb-hide-comments="true"] reel-action-bar-view-model #comments-button,
+html[data-ytb-hide-comments="true"] ytm-reel-player-overlay-renderer #comments-button,
+html[data-ytb-hide-comments="true"] reel-player-overlay-renderer #comments-button,
+html[data-ytb-hide-comments="true"] ytm-reel-player-overlay-renderer .reel-action-bar-comment-button,
+html[data-ytb-hide-comments="true"] ytm-reel-player-overlay-renderer [aria-label*="댓글"],
+html[data-ytb-hide-comments="true"] ytm-reel-player-overlay-renderer [aria-label*="comment" i],
+html[data-ytb-hide-comments="true"] reel-player-overlay-renderer [aria-label*="댓글"],
+html[data-ytb-hide-comments="true"] reel-player-overlay-renderer [aria-label*="comment" i],
+html[data-ytb-hide-comments="true"] reel-action-bar-view-model [aria-label*="댓글"],
+html[data-ytb-hide-comments="true"] reel-action-bar-view-model [aria-label*="comment" i],
+html[data-ytb-hide-comments="true"] [data-ytb-hidden-comment="1"],
+html[data-ytb-hide-comments="true"] .comment-section-renderer,
+html[data-ytb-hide-comments="true"] #comments,
+html[data-ytb-hide-comments="true"] ytd-comments,
+html[data-ytb-hide-comments="true"] .ytb-hidden-comments {
+  display: none !important;
+}
+
+/* --------------------------------------------------------------------------
+ * 4. Gemini / AI Features Removal
+ * -------------------------------------------------------------------------- */
+html[data-ytb-hide-ai="true"] ytm-ai-summary-renderer,
+html[data-ytb-hide-ai="true"] ytd-video-description-ai-summary-section-renderer,
+html[data-ytb-hide-ai="true"] [aria-label*="Ask about this video"],
+html[data-ytb-hide-ai="true"] [aria-label*="Gemini"],
+html[data-ytb-hide-ai="true"] .ytb-hidden-ai {
+  display: none !important;
+}
+
+/* --------------------------------------------------------------------------
+ * 5. Sponsored Feed Ad Fallback (complements uBlock)
+ * -------------------------------------------------------------------------- */
+ytm-ad-slot-renderer,
+ytm-promoted-sparkles-web-renderer,
+ytm-promoted-video-renderer,
+ytm-statement-banner-renderer {
+  display: none !important;
+}
+
+/* --------------------------------------------------------------------------
+ * 6. Disable Gray Tap-Highlight / Focus Flash When Swiping Video Feeds
+ * -------------------------------------------------------------------------- */
+* {
+  -webkit-tap-highlight-color: transparent !important;
+}
+
+ytm-video-with-context-renderer yt-touch-feedback-shape,
+ytm-rich-item-renderer yt-touch-feedback-shape,
+ytm-compact-video-renderer yt-touch-feedback-shape,
+ytm-media-item yt-touch-feedback-shape,
+ytm-video-with-context-renderer .yt-spec-touch-feedback-shape__fill,
+ytm-video-with-context-renderer .yt-spec-touch-feedback-shape__stroke,
+ytm-rich-item-renderer .yt-spec-touch-feedback-shape__fill,
+ytm-rich-item-renderer .yt-spec-touch-feedback-shape__stroke,
+ytm-compact-video-renderer .yt-spec-touch-feedback-shape__fill,
+ytm-compact-video-renderer .yt-spec-touch-feedback-shape__stroke,
+ytm-media-item .yt-spec-touch-feedback-shape__fill,
+ytm-media-item .yt-spec-touch-feedback-shape__stroke,
+ytm-video-with-context-renderer yt-interaction,
+ytm-rich-item-renderer yt-interaction,
+ytm-compact-video-renderer yt-interaction {
+  display: none !important;
+  opacity: 0 !important;
+}
+
+ytm-video-with-context-renderer:active,
+ytm-video-with-context-renderer:focus,
+ytm-video-with-context-renderer:focus-within,
+ytm-rich-item-renderer:active,
+ytm-rich-item-renderer:focus,
+ytm-rich-item-renderer:focus-within,
+ytm-compact-video-renderer:active,
+ytm-compact-video-renderer:focus,
+ytm-compact-video-renderer:focus-within,
+ytm-media-item:active,
+ytm-media-item:focus,
+a.media-item-thumbnail-container:active,
+a.compact-media-item-image:active {
+  background-color: transparent !important;
+  outline: none !important;
+}
+
+/* --------------------------------------------------------------------------
+ * 7. Injected nbanbe Settings Gear Button inside YouTube Mobile Topbar
+ * -------------------------------------------------------------------------- */
+#ytb-native-settings-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 40px !important;
+  height: 40px !important;
+  padding: 0 !important;
+  margin: 0 2px !important;
+  border: none !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  color: #f1f1f1 !important;
+  cursor: pointer !important;
+  flex-shrink: 0 !important;
+  -webkit-tap-highlight-color: transparent !important;
+}
+
+#ytb-native-settings-btn:active {
+  background: rgba(255, 255, 255, 0.14) !important;
+}
+
+ytm-mobile-topbar-renderer[mode="searching"] #ytb-native-settings-btn,
+html[data-ytb-searching="true"] #ytb-native-settings-btn,
+html[data-ytb-video-only="true"] #ytb-native-settings-btn {
+  display: none !important;
+}

@@ -1,0 +1,37 @@
+# Built application files & release artifacts
+*.apk
+*.aab
+*.ap_
+*.dex
+dist/
+
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+captures/
+.cxx/
+.externalNativeBuild/
+
+# Local configuration & secrets (NEVER commit signing keys!)
+local.properties
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+google-services.json
+
+# IDE / Android Studio
+.idea/
+*.iml
+*.ipr
+*.iws
+.navigation/
+.kotlin/
+
+# Logs & temporary files
+*.log
+*.hprof
+*.tmp
+.DS_Store
+Thumbs.db

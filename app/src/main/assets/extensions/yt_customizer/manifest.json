@@ -1,0 +1,37 @@
+{
+  "manifest_version": 2,
+  "name": "nbanbe YouTube Customizer",
+  "version": "1.9.40",
+  "description": "YouTube UI customization, quality pinning, and background playback helper for nbanbe.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "yt_customizer@nbanbe.example.com"
+    }
+  },
+  "permissions": [
+    "geckoViewAddons",
+    "nativeMessaging",
+    "tabs",
+    "storage",
+    "webRequest",
+    "webRequestBlocking",
+    "webRequestFilterResponse",
+    "*://*.youtube.com/*",
+    "https://sponsor.ajay.app/*"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://m.youtube.com/*",
+        "*://www.youtube.com/*",
+        "*://youtube.com/*"
+      ],
+      "js": ["content.js"],
+      "css": ["styles.css"],
+      "run_at": "document_start"
+    }
+  ]
+}
