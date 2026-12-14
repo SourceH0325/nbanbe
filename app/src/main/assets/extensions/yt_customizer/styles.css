@@ -151,14 +151,13 @@ ytm-searchbox-suggestions {
 /* Ad-block delay / initial loading wait badge on /watch player */
 #ytb-ad-wait-badge {
   position: absolute !important;
-  bottom: 42px !important;
-  left: 50% !important;
-  transform: translateX(-50%) !important;
+  top: 10px !important;
+  left: 10px !important;
   z-index: 2147483635 !important;
   display: none !important;
   align-items: center !important;
   justify-content: center !important;
-  padding: 5px 12px !important;
+  padding: 5px 11px !important;
   border-radius: 999px !important;
   background: rgba(15, 15, 15, 0.86) !important;
   border: 1px solid rgba(255, 255, 255, 0.22) !important;
@@ -175,8 +174,8 @@ ytm-searchbox-suggestions {
 
 #ytb-ad-wait-badge[data-ytb-host="body"] {
   position: fixed !important;
-  top: 120px !important;
-  bottom: auto !important;
+  top: 58px !important;
+  left: 10px !important;
 }
 
 #ytb-ad-wait-badge[data-ytb-visible="true"] {
