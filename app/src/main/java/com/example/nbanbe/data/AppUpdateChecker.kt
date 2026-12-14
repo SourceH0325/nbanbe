@@ -1,11 +1,21 @@
 package com.example.nbanbe.data
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 data class AppReleaseInfo(
@@ -22,6 +32,12 @@ sealed class UpdateCheckResult {
     data class Error(val message: String) : UpdateCheckResult()
 }
 
+enum class ApkInstallResult {
+    LAUNCHED,
+    PERMISSION_REQUIRED,
+    FAILED
+}
+
 object AppUpdateChecker {
 
     private val client: OkHttpClient by lazy {
@@ -29,6 +45,125 @@ object AppUpdateChecker {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .build()
+    }
+
+    private val downloadClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    fun isDirectApkUrl(url: String): Boolean {
+        val path = runCatching { Uri.parse(url).path.orEmpty() }.getOrDefault(url)
+        return path.lowercase().endsWith(".apk")
+    }
+
+    suspend fun downloadApk(
+        context: Context,
+        downloadUrl: String,
+        version: String,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
+    ): File = withContext(Dispatchers.IO) {
+        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        // Clean up older cached APKs before downloading
+        updatesDir.listFiles()?.forEach { oldFile ->
+            runCatching { oldFile.delete() }
+        }
+
+        val safeVer = version.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val tempFile = File(updatesDir, "nbanbe_v$safeVer.apk.tmp")
+        val finalFile = File(updatesDir, "nbanbe_v$safeVer.apk")
+
+        val request = Request.Builder()
+            .url(downloadUrl)
+            .header("User-Agent", "nbanbe-android")
+            .build()
+
+        val call = downloadClient.newCall(request)
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("다운로드 실패 (HTTP ${response.code})")
+                }
+                val body = response.body ?: throw IllegalStateException("빈 응답입니다.")
+                val totalBytes = body.contentLength()
+                var downloadedBytes = 0L
+                var lastReportMs = 0L
+
+                body.byteStream().use { input ->
+                    tempFile.outputStream().use { output ->
+                        val buffer = ByteArray(32 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloadedBytes += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportMs >= 120L || (totalBytes > 0L && downloadedBytes >= totalBytes)) {
+                                lastReportMs = now
+                                withContext(Dispatchers.Main) {
+                                    onProgress(downloadedBytes, totalBytes)
+                                }
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    onProgress(downloadedBytes, totalBytes.takeIf { it > 0L } ?: downloadedBytes)
+                }
+            }
+
+            if (finalFile.exists()) finalFile.delete()
+            if (!tempFile.renameTo(finalFile)) {
+                tempFile.copyTo(finalFile, overwrite = true)
+                tempFile.delete()
+            }
+            finalFile
+        } catch (ce: CancellationException) {
+            call.cancel()
+            runCatching { tempFile.delete() }
+            throw ce
+        } catch (e: Exception) {
+            runCatching { tempFile.delete() }
+            throw e
+        }
+    }
+
+    fun launchApkInstall(context: Context, apkFile: File): ApkInstallResult {
+        if (!apkFile.exists()) return ApkInstallResult.FAILED
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return if (runCatching { context.startActivity(permIntent) }.isSuccess) {
+                ApkInstallResult.PERMISSION_REQUIRED
+            } else {
+                ApkInstallResult.FAILED
+            }
+        }
+
+        return runCatching {
+            val apkUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(installIntent)
+            ApkInstallResult.LAUNCHED
+        }.getOrDefault(ApkInstallResult.FAILED)
     }
 
     suspend fun checkLatestRelease(
