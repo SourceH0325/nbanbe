@@ -124,6 +124,8 @@ class GeckoEngineManager(
     @Volatile
     private var lastPlayingAtMs: Long = 0L
     @Volatile
+    private var lastGoBackAtMs: Long = 0L
+    @Volatile
     private var isDebugOverlayEnabled: Boolean = false
 
     var onShareRequested: ((title: String, url: String) -> Unit)? = null
@@ -299,6 +301,7 @@ class GeckoEngineManager(
             return true
         }
         if (_navigationState.value.canGoBack) {
+            lastGoBackAtMs = SystemClock.elapsedRealtime()
             mainSession?.goBack()
             return true
         }
@@ -463,6 +466,9 @@ class GeckoEngineManager(
             }
         }
     }
+
+    private fun isRecentBackNavigation(windowMs: Long = 2000L): Boolean =
+        (SystemClock.elapsedRealtime() - lastGoBackAtMs) < windowMs
 
     // -------------------------------------------------------------------------
     // PiP & Lifecycle Helpers
@@ -973,10 +979,13 @@ class GeckoEngineManager(
                     val isChannel = isChannelUrl(url)
                     val isSearchResults = isSearchResultsUrl(url)
 
-                    // Native fallback: if user was watching a video and navigated to a channel or search results page,
-                    // keep the video playing in Mini Player while opening the new page above it!
+                    // Native fallback: if user was watching a video and navigated FORWARD to a channel or search results page,
+                    // keep the video playing in Mini Player while opening the new page above it.
+                    // Never hijack system back navigation (e.g. Search/Channel -> Watch -> Back),
+                    // which would double-call goBack() and leave a paused/black YouTube button in Mini Player!
                     val recentlyPlaying = (SystemClock.elapsedRealtime() - lastPlayingAtMs) < 2500L
-                    if (miniPlayerSession == null &&
+                    if (!isRecentBackNavigation() &&
+                        miniPlayerSession == null &&
                         (prevUrl.contains("/watch") || prevUrl.contains("/shorts/")) &&
                         (isChannel || isSearchResults) &&
                         (_mediaState.value.isPlaying || _mediaState.value.isActive || recentlyPlaying)
@@ -1040,9 +1049,10 @@ class GeckoEngineManager(
                     session.settings.userAgentOverride = if (isGoogleAuth) null else CHROME_MOBILE_UA
                 }
 
-                // Intercept full-page navigations to Search Results or Channel pages while watching a video
+                // Intercept forward full-page navigations to Search Results or Channel pages while watching a video
                 // BEFORE the watch session leaves the page -> zero reload, zero restart from 0:00!
                 if (!isPopup &&
+                    !isRecentBackNavigation() &&
                     session === mainSession &&
                     miniPlayerSession == null &&
                     request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT
