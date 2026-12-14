@@ -48,7 +48,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -81,17 +80,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.nbanbe.BuildConfig
-import com.example.nbanbe.data.ApkInstallResult
 import com.example.nbanbe.data.AppReleaseInfo
 import com.example.nbanbe.data.AppUpdateChecker
 import com.example.nbanbe.data.BrowserSettings
 import com.example.nbanbe.data.RefreshRateMode
 import com.example.nbanbe.data.UpdateCheckResult
 import com.example.nbanbe.data.VideoQuality
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -150,86 +145,12 @@ fun SettingsScreen(
     var isCheckingAppUpdate by remember { mutableStateOf(false) }
     var appUpdateStatusMsg by remember { mutableStateOf("") }
     var pendingReleaseUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
-    var apkDownloadJob by remember { mutableStateOf<Job?>(null) }
-    var isDownloadingApk by remember { mutableStateOf(false) }
-    var apkDownloadedBytes by remember { mutableStateOf(0L) }
-    var apkTotalBytes by remember { mutableStateOf(0L) }
-    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
-    var apkDownloadStatusMsg by remember { mutableStateOf("") }
-    var apkDownloadErrorMsg by remember { mutableStateOf("") }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    fun dismissUpdateModal() {
-        apkDownloadJob?.cancel()
-        apkDownloadJob = null
-        isDownloadingApk = false
-        apkDownloadedBytes = 0L
-        apkTotalBytes = 0L
-        downloadedApkFile = null
-        apkDownloadStatusMsg = ""
-        apkDownloadErrorMsg = ""
-        pendingReleaseUpdate = null
-    }
-
-    fun triggerInstall(apkFile: File) {
-        when (AppUpdateChecker.launchApkInstall(context, apkFile)) {
-            ApkInstallResult.LAUNCHED -> {
-                apkDownloadErrorMsg = ""
-                apkDownloadStatusMsg = "다운로드 완료! 안드로이드 설치 화면을 열었습니다."
-            }
-            ApkInstallResult.PERMISSION_REQUIRED -> {
-                apkDownloadErrorMsg = ""
-                apkDownloadStatusMsg = "'알 수 없는 앱 설치' 권한을 허용한 뒤 아래 [설치하기]를 눌러주세요."
-            }
-            ApkInstallResult.FAILED -> {
-                apkDownloadErrorMsg = "설치 화면을 열지 못했습니다. 브라우저로 열기를 이용해 주세요."
-            }
-        }
-    }
-
-    fun startInAppUpdateDownload(release: AppReleaseInfo) {
-        val targetUrl = release.downloadUrl.ifBlank { release.releasePageUrl }
-        if (!AppUpdateChecker.isDirectApkUrl(targetUrl)) {
-            dismissUpdateModal()
-            runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
-            }
-            return
-        }
-        apkDownloadJob?.cancel()
-        isDownloadingApk = true
-        apkDownloadedBytes = 0L
-        apkTotalBytes = 0L
-        downloadedApkFile = null
-        apkDownloadStatusMsg = "APK 다운로드 준비 중..."
-        apkDownloadErrorMsg = ""
-        apkDownloadJob = scope.launch {
-            try {
-                val file = AppUpdateChecker.downloadApk(
-                    context = context,
-                    downloadUrl = targetUrl,
-                    version = release.latestVersion,
-                    onProgress = { dl, total ->
-                        apkDownloadedBytes = dl
-                        apkTotalBytes = total
-                    }
-                )
-                isDownloadingApk = false
-                downloadedApkFile = file
-                triggerInstall(file)
-            } catch (_: CancellationException) {
-                isDownloadingApk = false
-            } catch (e: Exception) {
-                isDownloadingApk = false
-                apkDownloadErrorMsg = e.message?.ifBlank { null } ?: "APK 다운로드 중 오류가 발생했습니다."
-            }
-        }
-    }
-
     BackHandler(enabled = pendingReleaseUpdate != null) {
-        dismissUpdateModal()
+        pendingReleaseUpdate = null
     }
 
     Box(modifier = Modifier.fillMaxSize().background(BgObsidian)) {
@@ -806,217 +727,68 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    val readyApk = downloadedApkFile
-                    when {
-                        isDownloadingApk -> {
-                            val progressFraction = if (apkTotalBytes > 0L) {
-                                (apkDownloadedBytes.toFloat() / apkTotalBytes.toFloat()).coerceIn(0f, 1f)
-                            } else null
-                            val pctText = progressFraction?.let { "${(it * 100).toInt()}%" } ?: "다운로드 중..."
-                            val sizeText = if (apkTotalBytes > 0L) {
-                                "${formatMegabytes(apkDownloadedBytes)} / ${formatMegabytes(apkTotalBytes)}"
-                            } else {
-                                formatMegabytes(apkDownloadedBytes)
-                            }
+                    Text(
+                        text = "GitHub 최신 릴리즈 페이지로 이동할까요?",
+                        color = Color(0xFFE5E9F2),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center
+                    )
 
-                            Text(
-                                text = "업데이트 파일 다운로드 중 ($pctText)",
-                                color = Color(0xFFE5E9F2),
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            if (progressFraction != null) {
-                                LinearProgressIndicator(
-                                    progress = { progressFraction },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(8.dp)
-                                        .clip(RoundedCornerShape(999.dp)),
-                                    color = AccentRed,
-                                    trackColor = Color(0xFF282D3B)
-                                )
-                            } else {
-                                LinearProgressIndicator(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(8.dp)
-                                        .clip(RoundedCornerShape(999.dp)),
-                                    color = AccentRed,
-                                    trackColor = Color(0xFF282D3B)
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = sizeText,
-                                color = TextSecondary,
-                                fontSize = 12.sp
-                            )
-                        }
-                        apkDownloadErrorMsg.isNotBlank() -> {
-                            Text(
-                                text = apkDownloadErrorMsg,
-                                color = AccentRed,
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                        readyApk != null -> {
-                            Text(
-                                text = apkDownloadStatusMsg.ifBlank { "다운로드가 완료되었습니다." },
-                                color = AccentGreen,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                        else -> {
-                            Text(
-                                text = "지금 업데이트 하시겠습니까?",
-                                color = Color(0xFFE5E9F2),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                textAlign = TextAlign.Center
-                            )
-                            if (release.releaseNotes.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = release.releaseNotes,
-                                    color = TextSecondary,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Color(0xFF10131A))
-                                        .padding(10.dp)
-                                )
-                            }
-                        }
+                    if (release.releaseNotes.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = release.releaseNotes,
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF10131A))
+                                .padding(10.dp)
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(20.dp))
 
-                    when {
-                        isDownloadingApk -> {
-                            OutlinedButton(
-                                onClick = { dismissUpdateModal() },
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = Color(0xFFD0D6E2)
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(46.dp)
-                            ) {
-                                Text("취소", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                            }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { pendingReleaseUpdate = null },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = Color(0xFFD0D6E2)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                        ) {
+                            Text("아니요", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         }
-                        readyApk != null -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = { dismissUpdateModal() },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = Color(0xFFD0D6E2)
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(46.dp)
-                                ) {
-                                    Text("닫기", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                }
-                                Button(
-                                    onClick = { triggerInstall(readyApk) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = AccentRed,
-                                        contentColor = Color.White
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(46.dp)
-                                ) {
-                                    Text("설치하기", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                }
-                            }
-                        }
-                        apkDownloadErrorMsg.isNotBlank() -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val fallbackUrl = release.releasePageUrl.ifBlank { release.downloadUrl }
-                                        dismissUpdateModal()
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)))
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = Color(0xFFD0D6E2)
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(46.dp)
-                                ) {
-                                    Text("브라우저", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                }
-                                Button(
-                                    onClick = { startInAppUpdateDownload(release) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = AccentRed,
-                                        contentColor = Color.White
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(46.dp)
-                                ) {
-                                    Text("다시 시도", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                }
-                            }
-                        }
-                        else -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = { dismissUpdateModal() },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = Color(0xFFD0D6E2)
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(46.dp)
-                                ) {
-                                    Text("아니요", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                }
 
-                                Button(
-                                    onClick = { startInAppUpdateDownload(release) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = AccentRed,
-                                        contentColor = Color.White
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(46.dp)
-                                ) {
-                                    Text("네", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Button(
+                            onClick = {
+                                val targetUrl = release.releasePageUrl.ifBlank { release.downloadUrl }
+                                pendingReleaseUpdate = null
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
                                 }
-                            }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AccentRed,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                        ) {
+                            Text("네", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         }
                     }
                 }
@@ -1355,11 +1127,6 @@ private fun <T> ModernSelectionDialog(
             }
         }
     )
-}
-
-private fun formatMegabytes(bytes: Long): String {
-    val mb = bytes.coerceAtLeast(0L) / (1024.0 * 1024.0)
-    return String.format(Locale.US, "%.1f MB", mb)
 }
 
 private fun formatTimestamp(millis: Long): String {
