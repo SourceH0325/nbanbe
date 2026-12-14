@@ -73,6 +73,8 @@ data class BrowserSettings(
     val autoPipEnabled: Boolean = true,
 
     // Ad-blocker state (uBlock Origin)
+    val showAdVideos: Boolean = false,
+    val showAdWaitBadge: Boolean = true,
     val installedAdBlockerId: String = "",
     val installedAdBlockerName: String = "미설치",
     val installedAdBlockerVersion: String = "-",
@@ -106,6 +108,8 @@ class SettingsRepository(private val context: Context) {
         val BACKGROUND_PLAY = booleanPreferencesKey("background_play_enabled")
         val AUTO_PIP = booleanPreferencesKey("auto_pip_enabled")
 
+        val SHOW_AD_VIDEOS = booleanPreferencesKey("show_ad_videos")
+        val SHOW_AD_WAIT_BADGE = booleanPreferencesKey("show_ad_wait_badge")
         val INSTALLED_ADBLOCKER_ID = stringPreferencesKey("installed_adblocker_id")
         val INSTALLED_ADBLOCKER_NAME = stringPreferencesKey("installed_adblocker_name")
         val INSTALLED_ADBLOCKER_VERSION = stringPreferencesKey("installed_adblocker_version")
@@ -137,6 +141,8 @@ class SettingsRepository(private val context: Context) {
             sponsorBlockEnabled = prefs[Keys.SPONSOR_BLOCK] ?: true,
             backgroundPlayEnabled = prefs[Keys.BACKGROUND_PLAY] ?: true,
             autoPipEnabled = prefs[Keys.AUTO_PIP] ?: true,
+            showAdVideos = prefs[Keys.SHOW_AD_VIDEOS] ?: false,
+            showAdWaitBadge = prefs[Keys.SHOW_AD_WAIT_BADGE] ?: true,
             installedAdBlockerId = prefs[Keys.INSTALLED_ADBLOCKER_ID] ?: "",
             installedAdBlockerName = prefs[Keys.INSTALLED_ADBLOCKER_NAME] ?: "미설치",
             installedAdBlockerVersion = prefs[Keys.INSTALLED_ADBLOCKER_VERSION] ?: "-",
@@ -225,6 +231,14 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setAutoPipEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.AUTO_PIP] = enabled }
+    }
+
+    suspend fun setShowAdVideos(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.SHOW_AD_VIDEOS] = enabled }
+    }
+
+    suspend fun setShowAdWaitBadge(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.SHOW_AD_WAIT_BADGE] = enabled }
     }
 
     suspend fun updateAdBlockerMetadata(

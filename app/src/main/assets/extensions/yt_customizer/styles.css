@@ -131,21 +131,55 @@ ytm-searchbox-suggestions {
   z-index: 9999 !important;
 }
 
-/* SponsorBlock subtle skip toast */
+/* SponsorBlock subtle skip badge (top-left of /watch player, matching ad-wait badge) */
 #ytb-sb-toast {
-  position: fixed !important;
-  left: 12px !important;
-  bottom: 72px !important;
-  z-index: 2147483630 !important;
-  padding: 6px 12px !important;
-  border-radius: 16px !important;
-  background: rgba(18, 18, 18, 0.88) !important;
-  border: 1px solid rgba(255, 255, 255, 0.22) !important;
-  color: #ffffff !important;
-  font-size: 12px !important;
-  font-weight: 600 !important;
+  position: absolute !important;
+  top: 10px !important;
+  left: 10px !important;
+  z-index: 2147483636 !important;
+  display: none !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  justify-content: center !important;
+  gap: 1px !important;
+  padding: 5px 10px !important;
+  border-radius: 10px !important;
+  background: rgba(15, 26, 22, 0.88) !important;
+  border: 1px solid rgba(52, 211, 153, 0.55) !important;
+  color: #f5f5f5 !important;
+  letter-spacing: -0.01em !important;
+  white-space: nowrap !important;
   pointer-events: none !important;
+  user-select: none !important;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45) !important;
+}
+
+#ytb-sb-toast[data-ytb-visible="true"] {
+  display: inline-flex !important;
+}
+
+#ytb-sb-toast[data-ytb-host="body"] {
+  position: fixed !important;
+  top: 58px !important;
+  left: 10px !important;
+}
+
+#ytb-sb-title {
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  line-height: 1.25 !important;
+  color: #f5f5f5 !important;
+}
+
+#ytb-sb-sub {
+  font-size: 9.5px !important;
+  font-weight: 500 !important;
+  line-height: 1.2 !important;
+  color: rgba(167, 243, 208, 0.9) !important;
+}
+
+html[data-ytb-video-only="true"] #ytb-sb-toast {
+  display: none !important;
 }
 
 /* Ad-block delay / initial loading wait badge on /watch player */
@@ -155,21 +189,38 @@ ytm-searchbox-suggestions {
   left: 10px !important;
   z-index: 2147483635 !important;
   display: none !important;
-  align-items: center !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
   justify-content: center !important;
-  padding: 5px 11px !important;
-  border-radius: 999px !important;
+  gap: 1px !important;
+  padding: 5px 10px !important;
+  border-radius: 10px !important;
   background: rgba(15, 15, 15, 0.86) !important;
   border: 1px solid rgba(255, 255, 255, 0.22) !important;
   color: #f5f5f5 !important;
-  font-size: 11.5px !important;
-  font-weight: 600 !important;
-  line-height: 1.3 !important;
   letter-spacing: -0.01em !important;
   white-space: nowrap !important;
   pointer-events: none !important;
   user-select: none !important;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45) !important;
+}
+
+#ytb-ad-wait-title {
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  line-height: 1.25 !important;
+  color: #f5f5f5 !important;
+}
+
+#ytb-ad-wait-sub {
+  font-size: 9.5px !important;
+  font-weight: 500 !important;
+  line-height: 1.2 !important;
+  color: rgba(203, 213, 225, 0.88) !important;
+}
+
+#ytb-ad-wait-badge[data-ytb-wait-kind="load"] #ytb-ad-wait-sub {
+  display: none !important;
 }
 
 #ytb-ad-wait-badge[data-ytb-host="body"] {
@@ -314,12 +365,12 @@ html[data-ytb-hide-ai="true"] .ytb-hidden-ai {
 }
 
 /* --------------------------------------------------------------------------
- * 5. Sponsored Feed Ad Fallback (complements uBlock)
+ * 5. Sponsored Feed Ad Fallback (complements uBlock; disabled when showAdVideos=true)
  * -------------------------------------------------------------------------- */
-ytm-ad-slot-renderer,
-ytm-promoted-sparkles-web-renderer,
-ytm-promoted-video-renderer,
-ytm-statement-banner-renderer {
+html[data-ytb-show-ad-videos="false"] ytm-ad-slot-renderer,
+html[data-ytb-show-ad-videos="false"] ytm-promoted-sparkles-web-renderer,
+html[data-ytb-show-ad-videos="false"] ytm-promoted-video-renderer,
+html[data-ytb-show-ad-videos="false"] ytm-statement-banner-renderer {
   display: none !important;
 }
 
@@ -334,6 +385,10 @@ ytm-video-with-context-renderer yt-touch-feedback-shape,
 ytm-rich-item-renderer yt-touch-feedback-shape,
 ytm-compact-video-renderer yt-touch-feedback-shape,
 ytm-media-item yt-touch-feedback-shape,
+ytm-home-logo yt-touch-feedback-shape,
+ytm-mobile-topbar-renderer yt-touch-feedback-shape,
+ytm-slim-owner-renderer yt-touch-feedback-shape,
+ytm-video-owner-renderer yt-touch-feedback-shape,
 ytm-video-with-context-renderer .yt-spec-touch-feedback-shape__fill,
 ytm-video-with-context-renderer .yt-spec-touch-feedback-shape__stroke,
 ytm-rich-item-renderer .yt-spec-touch-feedback-shape__fill,

@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val activeSession by engineManager.activeSession.collectAsState()
                 val miniSession by engineManager.miniSession.collectAsState()
+                val obscuredSession by engineManager.obscuredSession.collectAsState()
                 val navState by engineManager.navigationState.collectAsState()
                 val mediaState by engineManager.mediaState.collectAsState()
                 val debugState by engineManager.debugState.collectAsState()
@@ -157,6 +158,7 @@ class MainActivity : ComponentActivity() {
                     BrowserScreen(
                         activeSession = activeSession,
                         miniSession = miniSession,
+                        obscuredSession = obscuredSession,
                         navigationState = navState,
                         mediaState = mediaState,
                         debugState = debugState,
@@ -239,6 +241,12 @@ class MainActivity : ComponentActivity() {
                             },
                             onAutoPipChanged = { enabled ->
                                 lifecycleScope.launch { settingsRepository.setAutoPipEnabled(enabled) }
+                            },
+                            onShowAdVideosChanged = { enabled ->
+                                lifecycleScope.launch { settingsRepository.setShowAdVideos(enabled) }
+                            },
+                            onShowAdWaitBadgeChanged = { enabled ->
+                                lifecycleScope.launch { settingsRepository.setShowAdWaitBadge(enabled) }
                             },
                             onManualUpdateClick = {
                                 lifecycleScope.launch {

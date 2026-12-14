@@ -136,6 +136,8 @@ fun SettingsScreen(
     onSleepTimerMinutesSelected: (Int) -> Unit,
     onBackgroundPlayChanged: (Boolean) -> Unit,
     onAutoPipChanged: (Boolean) -> Unit,
+    onShowAdVideosChanged: (Boolean) -> Unit,
+    onShowAdWaitBadgeChanged: (Boolean) -> Unit,
     onManualUpdateClick: () -> Unit
 ) {
     var showQualityDialog by remember { mutableStateOf(false) }
@@ -539,6 +541,20 @@ fun SettingsScreen(
                     icon = Icons.Default.Shield,
                     accent = AccentGreen
                 ) {
+                    ToggleSettingRow(
+                        title = "광고 영상 표시하기",
+                        subtitle = "켜면 광고 차단을 중지하고 유튜브 광고 영상을 그대로 재생합니다",
+                        checked = settings.showAdVideos,
+                        onCheckedChange = onShowAdVideosChanged
+                    )
+                    CardRowDivider()
+                    ToggleSettingRow(
+                        title = "광고 대기 시간 표시",
+                        subtitle = "광고 차단으로 영상 시작이 지연될 때 좌상단에 대기 시간 표시",
+                        checked = settings.showAdWaitBadge,
+                        onCheckedChange = onShowAdWaitBadgeChanged
+                    )
+                    CardRowDivider()
                     InfoRow(label = "설치된 확장", value = settings.installedAdBlockerName)
                     InfoRow(label = "현재 버전", value = settings.installedAdBlockerVersion)
                     InfoRow(

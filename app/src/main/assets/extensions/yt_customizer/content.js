@@ -19,7 +19,9 @@
     preferredQuality: "auto",
     preferredShortsQuality: "auto",
     sponsorBlockEnabled: true,
-    backgroundPlayEnabled: true
+    backgroundPlayEnabled: true,
+    showAdVideos: false,
+    showAdWaitBadge: true
   };
 
   let settings = Object.assign({}, DEFAULT_SETTINGS);
@@ -92,6 +94,7 @@
   }
 
   function prunePlayerResponseAds(obj, source) {
+    if (settings.showAdVideos) return;
     if (!obj || typeof obj !== "object") return;
     try {
       const prunedSet = new Set();
@@ -669,6 +672,7 @@
 
     root.setAttribute("data-ytb-hide-comments", String(!!settings.hideComments));
     root.setAttribute("data-ytb-hide-ai", String(!!settings.hideAiFeatures));
+    root.setAttribute("data-ytb-show-ad-videos", String(!!settings.showAdVideos));
   }
 
   function checkShortsRedirect() {
@@ -702,29 +706,47 @@
   let sponsorToastTimer = null;
   let pendingHomeSearchHandled = false;
 
-  const SPONSOR_CATEGORY_LABELS = {
-    sponsor: "스폰서(PPL)",
-    selfpromo: "자체 홍보",
-    interaction: "구독/좋아요 멘트",
-    intro: "인트로",
-    outro: "아웃트로"
+  const SPONSOR_CATEGORY_TITLES = {
+    sponsor: "영상 자체 광고 건너뜀",
+    selfpromo: "영상 자체 홍보 건너뜀",
+    interaction: "구독/좋아요 멘트 건너뜀",
+    intro: "인트로 구간 건너뜀",
+    outro: "아웃트로 구간 건너뜀"
   };
 
   function showSponsorToast(category) {
     try {
+      const playerHost = document.getElementById("player-container-id");
+      const targetParent = playerHost || document.body || document.documentElement;
+      if (!targetParent) return;
       let toast = document.getElementById("ytb-sb-toast");
       if (!toast) {
         toast = document.createElement("div");
         toast.id = "ytb-sb-toast";
-        (document.body || document.documentElement).appendChild(toast);
+        toast.setAttribute("role", "status");
+        toast.setAttribute("aria-live", "polite");
+        const titleEl = document.createElement("div");
+        titleEl.id = "ytb-sb-title";
+        const subEl = document.createElement("div");
+        subEl.id = "ytb-sb-sub";
+        toast.appendChild(titleEl);
+        toast.appendChild(subEl);
       }
-      const label = SPONSOR_CATEGORY_LABELS[category] || category || "스폰서";
-      toast.textContent = "SponsorBlock: " + label + " 건너뜀";
-      toast.style.display = "block";
+      if (toast.parentElement !== targetParent) {
+        targetParent.appendChild(toast);
+      }
+      toast.setAttribute("data-ytb-host", playerHost ? "player" : "body");
+      const titleEl = toast.querySelector("#ytb-sb-title");
+      const subEl = toast.querySelector("#ytb-sb-sub");
+      if (titleEl && subEl) {
+        titleEl.textContent = SPONSOR_CATEGORY_TITLES[category] || "영상 자체 광고 건너뜀";
+        subEl.textContent = "SponsorBlock 자동 스킵";
+      }
+      toast.setAttribute("data-ytb-visible", "true");
       clearTimeout(sponsorToastTimer);
       sponsorToastTimer = setTimeout(() => {
-        if (toast) toast.style.display = "none";
-      }, 2400);
+        if (toast) toast.setAttribute("data-ytb-visible", "false");
+      }, 2800);
     } catch (_) {}
   }
 
@@ -869,6 +891,7 @@
   let adMutedForSkip = false;
 
   function skipResidualAdIfAny() {
+    if (settings.showAdVideos) return;
     try {
       const playerEl = document.getElementById("movie_player") || document.querySelector(".html5-video-player");
       if (!playerEl) return;
@@ -1117,6 +1140,12 @@
       badge.setAttribute("role", "status");
       badge.setAttribute("aria-live", "polite");
       badge.setAttribute("data-ytb-visible", "false");
+      const titleLine = document.createElement("div");
+      titleLine.id = "ytb-ad-wait-title";
+      const subLine = document.createElement("div");
+      subLine.id = "ytb-ad-wait-sub";
+      badge.appendChild(titleLine);
+      badge.appendChild(subLine);
     }
     if (badge.parentElement !== targetParent) {
       targetParent.appendChild(badge);
@@ -1150,7 +1179,7 @@
   }
 
   function updateAdWaitBadge() {
-    if (adWaitResolved || videoOnlyMode || location.pathname !== "/watch") {
+    if (adWaitResolved || videoOnlyMode || location.pathname !== "/watch" || settings.showAdVideos || !settings.showAdWaitBadge) {
       stopAdDelayMonitor();
       return;
     }
@@ -1178,14 +1207,21 @@
     const displaySec = Math.max(1, Math.floor(elapsedSec));
     const isAdWait = isAdPrunedForVideo(curVid);
     badge.setAttribute("data-ytb-wait-kind", isAdWait ? "ad" : "load");
-    badge.textContent = isAdWait
-      ? "광고 차단 대기 중 (보통 5~10초 · " + displaySec + "초)"
-      : "영상 불러오는 중 (" + displaySec + "초)";
+    const titleEl = badge.querySelector("#ytb-ad-wait-title");
+    const subEl = badge.querySelector("#ytb-ad-wait-sub");
+    if (titleEl && subEl) {
+      titleEl.textContent = isAdWait
+        ? "광고 차단 중 · " + displaySec + "초"
+        : "불러오는 중 · " + displaySec + "초";
+      subEl.textContent = isAdWait
+        ? (displaySec <= 10 ? "최대 15~20초 소요" : "긴 광고 건너뛰는 중...")
+        : "";
+    }
     badge.setAttribute("data-ytb-visible", "true");
   }
 
   function startAdDelayMonitor(vid) {
-    if (location.pathname !== "/watch" || !vid) {
+    if (location.pathname !== "/watch" || !vid || settings.showAdVideos || !settings.showAdWaitBadge) {
       stopAdDelayMonitor();
       return;
     }
@@ -1968,6 +2004,9 @@
     settings = Object.assign({}, DEFAULT_SETTINGS, newSettings);
     applyRootAttributes();
     syncDebugStatsPolling();
+    if (settings.showAdVideos || !settings.showAdWaitBadge) {
+      stopAdDelayMonitor();
+    }
     if (qualityChanged || forceQuality) {
       applyPreferredQuality(0);
     }

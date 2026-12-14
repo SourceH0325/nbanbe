@@ -21,7 +21,9 @@ let currentSettings = {
   preferredQuality: "auto",
   preferredShortsQuality: "auto",
   sponsorBlockEnabled: true,
-  backgroundPlayEnabled: true
+  backgroundPlayEnabled: true,
+  showAdVideos: false,
+  showAdWaitBadge: true
 };
 
 const sponsorCache = new Map();

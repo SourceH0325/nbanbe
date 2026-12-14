@@ -138,6 +138,13 @@ class GeckoEngineManager(
     private val _miniSession = MutableStateFlow<GeckoSession?>(null)
     val miniSession: StateFlow<GeckoSession?> = _miniSession.asStateFlow()
 
+    // Newly opened GeckoSession covered with #0F0F0F until first contentful paint (eliminates white flash)
+    private val _obscuredSession = MutableStateFlow<GeckoSession?>(null)
+    val obscuredSession: StateFlow<GeckoSession?> = _obscuredSession.asStateFlow()
+    private var obscuredSessionLoadedRealPage = false
+    private var obscuredFallbackRunnable: Runnable? = null
+    private var lastAppliedAdBlockerEnabled: Boolean? = null
+
     private val _navigationState = MutableStateFlow(BrowserNavigationState())
     val navigationState: StateFlow<BrowserNavigationState> = _navigationState.asStateFlow()
 
@@ -231,6 +238,7 @@ class GeckoEngineManager(
         val primary = createConfiguredSession(isPopup = false)
         primary.open(runtime)
         mainSession = primary
+        markSessionObscuredUntilPaint(primary)
         _activeSession.value = primary
 
         registerExtensionPromptDelegate()
@@ -362,6 +370,7 @@ class GeckoEngineManager(
             // Create a fresh browsing session sharing the same persistent GeckoRuntime & cookies
             val browseSession = createConfiguredSession(isPopup = false)
             browseSession.open(runtime)
+            markSessionObscuredUntilPaint(browseSession)
             browseSession.loadUri(targetBrowseUrl)
 
             miniPlayerSession = playingSession
@@ -452,6 +461,7 @@ class GeckoEngineManager(
             if (!keepVideoOnly) {
                 setVideoOnlyMode(enabled = false, resumeIfPlaying = wasPlaying, targetUrl = watchUrl)
             }
+            oldBrowse?.let { clearSessionObscured(it) }
             oldBrowse?.close()
 
             if (wasPlaying) {
@@ -475,6 +485,29 @@ class GeckoEngineManager(
             _mediaState.update {
                 it.copy(isActive = false, isPlaying = false, isWatchPage = false)
             }
+        }
+    }
+
+    private fun markSessionObscuredUntilPaint(session: GeckoSession) {
+        obscuredFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        obscuredSessionLoadedRealPage = false
+        _obscuredSession.value = session
+        val fallback = Runnable {
+            if (_obscuredSession.value === session) {
+                obscuredSessionLoadedRealPage = false
+                _obscuredSession.value = null
+            }
+        }
+        obscuredFallbackRunnable = fallback
+        mainHandler.postDelayed(fallback, 2000L)
+    }
+
+    private fun clearSessionObscured(session: GeckoSession) {
+        if (_obscuredSession.value === session) {
+            obscuredFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+            obscuredFallbackRunnable = null
+            obscuredSessionLoadedRealPage = false
+            _obscuredSession.value = null
         }
     }
 
@@ -808,7 +841,41 @@ class GeckoEngineManager(
             settingsRepository.settingsFlow.collectLatest { settings ->
                 isDebugOverlayEnabled = settings.debugOverlayEnabled
                 pushSettingsToExtension(settings)
+                val shouldEnableAdBlocker = !settings.showAdVideos
+                if (lastAppliedAdBlockerEnabled != shouldEnableAdBlocker) {
+                    lastAppliedAdBlockerEnabled = shouldEnableAdBlocker
+                    syncAdBlockerEnabledState(shouldEnableAdBlocker)
+                }
             }
+        }
+    }
+
+    private suspend fun syncAdBlockerEnabledState(enabled: Boolean) {
+        runCatching {
+            val existingExtensions = awaitGeckoResult { runtime.webExtensionController.list() }
+            val adBlocker = existingExtensions?.firstOrNull { ext ->
+                ext.id == AdBlockerReleaseInfo.UBLOCK_ORIGIN_ID ||
+                    ext.id.contains("uBlock", ignoreCase = true) ||
+                    ext.id.contains("uBOL", ignoreCase = true)
+            } ?: return
+            if (enabled) {
+                awaitGeckoResult {
+                    runtime.webExtensionController.enable(
+                        adBlocker,
+                        WebExtensionController.EnableSource.USER
+                    )
+                }
+            } else {
+                awaitGeckoResult {
+                    runtime.webExtensionController.disable(
+                        adBlocker,
+                        WebExtensionController.EnableSource.USER
+                    )
+                }
+            }
+            Log.i(TAG, "Synced ad-blocker enabled=$enabled (${adBlocker.id})")
+        }.onFailure { e ->
+            Log.w(TAG, "Failed to sync ad-blocker enabled state=$enabled", e)
         }
     }
 
@@ -833,6 +900,8 @@ class GeckoEngineManager(
             put("preferredShortsQuality", settings.preferredShortsQuality.jsKey)
             put("sponsorBlockEnabled", settings.sponsorBlockEnabled)
             put("backgroundPlayEnabled", settings.backgroundPlayEnabled)
+            put("showAdVideos", settings.showAdVideos)
+            put("showAdWaitBadge", settings.showAdWaitBadge)
         }
         val envelope = JSONObject().apply {
             put("type", "UPDATE_SETTINGS")
@@ -918,10 +987,17 @@ class GeckoEngineManager(
 
                     runCatching {
                         awaitGeckoResult {
-                            runtime.webExtensionController.enable(
-                                installed,
-                                WebExtensionController.EnableSource.USER
-                            )
+                            if (settings.showAdVideos) {
+                                runtime.webExtensionController.disable(
+                                    installed,
+                                    WebExtensionController.EnableSource.USER
+                                )
+                            } else {
+                                runtime.webExtensionController.enable(
+                                    installed,
+                                    WebExtensionController.EnableSource.USER
+                                )
+                            }
                         }
                     }
 
@@ -1147,6 +1223,11 @@ class GeckoEngineManager(
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                if (session === _obscuredSession.value &&
+                    (url.startsWith("http://") || url.startsWith("https://"))
+                ) {
+                    obscuredSessionLoadedRealPage = true
+                }
                 if (!isPopup && session === mainSession) {
                     _navigationState.update { it.copy(isLoading = true, progress = 10) }
                     appendDebugLog(DebugLogLevel.INFO, "NAV", "onPageStart: ${url.take(60)}")
@@ -1160,6 +1241,9 @@ class GeckoEngineManager(
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
+                if (session === _obscuredSession.value && obscuredSessionLoadedRealPage) {
+                    mainHandler.postDelayed({ clearSessionObscured(session) }, 160L)
+                }
                 if (!isPopup && session === mainSession) {
                     _navigationState.update { it.copy(isLoading = false, progress = 100) }
                     appendDebugLog(
@@ -1181,6 +1265,14 @@ class GeckoEngineManager(
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
                 if (!isPopup && session === mainSession) {
                     _navigationState.update { it.copy(isFullscreenVideo = fullScreen) }
+                }
+            }
+
+            override fun onFirstContentfulPaint(session: GeckoSession) {
+                // Only reveal after a real http(s) YouTube page painted (ignore initial about:blank!),
+                // with a short buffer so dark styles.css background is guaranteed composited.
+                if (session === _obscuredSession.value && obscuredSessionLoadedRealPage) {
+                    mainHandler.postDelayed({ clearSessionObscured(session) }, 180L)
                 }
             }
 

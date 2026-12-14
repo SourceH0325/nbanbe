@@ -1,6 +1,8 @@
 package com.example.nbanbe.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -51,6 +53,7 @@ import org.mozilla.geckoview.GeckoView
 fun BrowserScreen(
     activeSession: GeckoSession?,
     miniSession: GeckoSession?,
+    obscuredSession: GeckoSession?,
     navigationState: BrowserNavigationState,
     mediaState: MediaPlaybackState,
     debugState: DebugMonitorState,
@@ -151,6 +154,26 @@ fun BrowserScreen(
                         }
                     )
                 }
+            }
+
+            // Cover brand-new GeckoSession immediately (0ms enter) until real dark page paints,
+            // then fade out smoothly so logo/channel taps never flash white.
+            val shouldObscureActive = obscuredSession != null && obscuredSession === activeSession
+            val obscureAlpha by animateFloatAsState(
+                targetValue = if (shouldObscureActive) 1f else 0f,
+                animationSpec = tween(durationMillis = if (shouldObscureActive) 0 else 160),
+                label = "obscure_cover_alpha"
+            )
+            if (shouldObscureActive || obscureAlpha > 0.01f) {
+                Box(
+                    modifier = (if (isMiniActive) {
+                        Modifier
+                            .fillMaxSize()
+                            .padding(bottom = 77.dp)
+                    } else {
+                        Modifier.fillMaxSize()
+                    }).background(Color(0xFF0F0F0F).copy(alpha = if (shouldObscureActive) 1f else obscureAlpha))
+                )
             }
 
             if (isMiniActive) {
