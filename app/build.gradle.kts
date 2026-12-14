@@ -1,4 +1,5 @@
 import groovy.json.JsonSlurper
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -26,12 +27,24 @@ val appGithubRepo: String = (versionInfo["githubRepo"] as? String)?.ifBlank { "S
 fun escapeBuildConfig(value: String): String =
     value.replace("\\", "\\\\").replace("\"", "\\\"")
 
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+val releaseKeystoreFile = keystoreProperties.getProperty("storeFile")?.let { rootProject.file(it) }
+val hasReleaseSigning = releaseKeystoreFile?.exists() == true &&
+    !keystoreProperties.getProperty("storePassword").isNullOrBlank() &&
+    !keystoreProperties.getProperty("keyAlias").isNullOrBlank() &&
+    !keystoreProperties.getProperty("keyPassword").isNullOrBlank()
+
 android {
     namespace = "com.example.nbanbe"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.nbanbe"
+        applicationId = "io.github.sourceh0325.nbanbe"
         minSdk = 29
         targetSdk = 35
         versionCode = appVersionCode
@@ -45,6 +58,17 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             buildConfigField("String", "BUILD_CHANNEL", "\"Debug\"")
@@ -52,9 +76,7 @@ android {
         }
         release {
             isMinifyEnabled = false
-            // Uses debug keystore by default so release APK is immediately installable;
-            // swap to a custom release signingConfig when publishing to a store.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             buildConfigField("String", "BUILD_CHANNEL", "\"Release\"")
             buildConfigField("String", "ACTIVE_VERSION", "\"${escapeBuildConfig(appReleaseVersion)}\"")
             proguardFiles(
