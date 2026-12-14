@@ -117,6 +117,7 @@ class GeckoEngineManager(
     private var mainSession: GeckoSession? = null
     private var miniPlayerSession: GeckoSession? = null
     private var miniWatchUrl: String? = null
+    private var lastNonWatchUrl: String = DEFAULT_YOUTUBE_URL
     private var popupSession: GeckoSession? = null
     private var activeGeckoMediaSession: MediaSession? = null
     private var customizerPort: WebExtension.Port? = null
@@ -298,6 +299,16 @@ class GeckoEngineManager(
         val popup = popupSession
         if (popup != null) {
             closePopupSession()
+            return true
+        }
+        val currentUrl = _navigationState.value.currentUrl
+        val isWatching = currentUrl.contains("/watch") || currentUrl.contains("/shorts/")
+        val isPlayingNow = _mediaState.value.isPlaying || wasRecentlyPlaying(1500L)
+        if (miniPlayerSession == null && isWatching && isPlayingNow) {
+            // Drop active playing video smoothly into Mini Player without unloading /watch
+            // so playback continues with zero pause and zero black YouTube overlay button.
+            val targetUrl = lastNonWatchUrl.ifBlank { DEFAULT_YOUTUBE_URL }
+            enterMiniPlayer(targetBrowseUrl = targetUrl, forceResume = true)
             return true
         }
         if (_navigationState.value.canGoBack) {
@@ -1005,6 +1016,13 @@ class GeckoEngineManager(
                     // If user opens a new video while mini player is active, close old mini player
                     if (isWatch && miniPlayerSession != null) {
                         closeMiniPlayer()
+                    }
+                    if (!isWatch &&
+                        !url.contains("accounts.google.com") &&
+                        !url.contains("google.com/signin") &&
+                        !url.contains("accounts.youtube.com")
+                    ) {
+                        lastNonWatchUrl = url
                     }
                     _navigationState.update { it.copy(currentUrl = url) }
                     val parsedVideoId = extractVideoIdFromUrl(url)

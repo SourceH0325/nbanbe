@@ -1179,8 +1179,8 @@
     const isAdWait = isAdPrunedForVideo(curVid);
     badge.setAttribute("data-ytb-wait-kind", isAdWait ? "ad" : "load");
     badge.textContent = isAdWait
-      ? "🛡️ 광고 차단 대기 중... (" + displaySec + "초)"
-      : "⏳ 영상 불러오는 중... (" + displaySec + "초)";
+      ? "광고 차단 대기 중 (보통 5~10초 · " + displaySec + "초)"
+      : "영상 불러오는 중 (" + displaySec + "초)";
     badge.setAttribute("data-ytb-visible", "true");
   }
 
