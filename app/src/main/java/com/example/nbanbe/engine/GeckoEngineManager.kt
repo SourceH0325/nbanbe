@@ -208,8 +208,18 @@ class GeckoEngineManager(
 
     fun initialize(initialUrl: String? = null) {
         if (isInitialized) {
-            if (!initialUrl.isNullOrBlank()) {
-                loadUrl(initialUrl)
+            val existing = mainSession
+            if (existing == null || !existing.isOpen) {
+                val recovered = createConfiguredSession(isPopup = false)
+                recovered.open(runtime)
+                mainSession = recovered
+                _activeSession.value = recovered
+                recovered.loadUri(initialUrl?.takeIf { it.isNotBlank() } ?: DEFAULT_YOUTUBE_URL)
+            } else {
+                existing.setActive(true)
+                if (!initialUrl.isNullOrBlank()) {
+                    loadUrl(initialUrl)
+                }
             }
             return
         }

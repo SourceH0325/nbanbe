@@ -21,6 +21,7 @@ val appVersionName: String = (versionInfo["versionName"] as? String)?.ifBlank { 
 val appDebugVersion: String = (versionInfo["debugVersion"] as? String)?.ifBlank { "$appVersionName-debug" } ?: "$appVersionName-debug"
 val appReleaseVersion: String = (versionInfo["releaseVersion"] as? String)?.ifBlank { appVersionName } ?: appVersionName
 val appGithubUrl: String = (versionInfo["githubUrl"] as? String)?.ifBlank { "https://github.com/SourceH" } ?: "https://github.com/SourceH"
+val appGithubRepo: String = (versionInfo["githubRepo"] as? String)?.ifBlank { "SourceH/nbanbe" } ?: "SourceH/nbanbe"
 
 fun escapeBuildConfig(value: String): String =
     value.replace("\\", "\\\\").replace("\"", "\\\"")
@@ -39,6 +40,7 @@ android {
         buildConfigField("String", "DEBUG_VERSION", "\"${escapeBuildConfig(appDebugVersion)}\"")
         buildConfigField("String", "RELEASE_VERSION", "\"${escapeBuildConfig(appReleaseVersion)}\"")
         buildConfigField("String", "GITHUB_URL", "\"${escapeBuildConfig(appGithubUrl)}\"")
+        buildConfigField("String", "GITHUB_REPO", "\"${escapeBuildConfig(appGithubRepo)}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

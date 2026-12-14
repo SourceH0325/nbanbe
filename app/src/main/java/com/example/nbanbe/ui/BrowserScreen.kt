@@ -275,7 +275,9 @@ private fun GeckoViewHost(
             val darkBg = android.graphics.Color.parseColor("#0F0F0F")
             GeckoView(context).apply {
                 setBackgroundColor(darkBg)
-                coverUntilFirstPaint(darkBg)
+                // Do NOT call coverUntilFirstPaint() here: if an existing GeckoSession is
+                // re-attached after Activity recreation or already completed first paint,
+                // coverUntilFirstPaint stays permanently black over the live session!
                 if (session != null) {
                     setSession(session)
                     session.setActive(true)

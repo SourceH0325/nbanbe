@@ -2,11 +2,19 @@ package com.example.nbanbe.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,25 +24,36 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -43,9 +62,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -53,14 +74,33 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.nbanbe.BuildConfig
+import com.example.nbanbe.data.AppReleaseInfo
+import com.example.nbanbe.data.AppUpdateChecker
 import com.example.nbanbe.data.BrowserSettings
 import com.example.nbanbe.data.RefreshRateMode
+import com.example.nbanbe.data.UpdateCheckResult
 import com.example.nbanbe.data.VideoQuality
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private val BgObsidian = Color(0xFF0A0B0E)
+private val CardSurface = Color(0xFF14161D)
+private val CardInner = Color(0xFF1B1E28)
+private val CardBorder = Color(0xFF242836)
+private val DividerSubtle = Color(0xFF212531)
+private val AccentRed = Color(0xFFFF3B4E)
+private val AccentBlue = Color(0xFF4DA6FF)
+private val AccentPurple = Color(0xFFA78BFA)
+private val AccentGreen = Color(0xFF34D399)
+private val AccentAmber = Color(0xFFFBBF24)
+private val TextSecondary = Color(0xFF98A0B3)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,437 +138,666 @@ fun SettingsScreen(
     var showRefreshRateDialog by remember { mutableStateOf(false) }
     var shortsExpanded by remember { mutableStateOf(false) }
     var postsExpanded by remember { mutableStateOf(false) }
-    val context = LocalContext.current
 
-    Scaffold(
-        containerColor = Color(0xFF0F0F0F),
-        topBar = {
-            TopAppBar(
-                title = { Text("nbanbe 설정", color = Color.White) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "뒤로",
-                            tint = Color.White
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFF161616)
-                )
-            )
-        }
-    ) { innerPadding ->
-        Column(
+    var isCheckingAppUpdate by remember { mutableStateOf(false) }
+    var appUpdateStatusMsg by remember { mutableStateOf("") }
+    var pendingReleaseUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    Box(modifier = Modifier.fillMaxSize().background(BgObsidian)) {
+        Scaffold(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            SectionHeader("콘텐츠 필터링")
-
-            val shortsShownLabels = buildList {
-                if (settings.showShortsBottomBar) add("하단바")
-                if (settings.showShortsHome) add("홈")
-                if (settings.showShortsSearch) add("검색")
-                if (settings.showShortsChannel) add("채널")
-                if (settings.showShortsSubscriptions) add("구독")
-            }
-            val shortsSummary = if (shortsShownLabels.isEmpty()) "모두 숨김" else "표시: ${shortsShownLabels.joinToString(", ")}"
-
-            ExpandableGroupHeader(
-                title = "쇼츠(Shorts) 표시 위치",
-                summary = shortsSummary,
-                expanded = shortsExpanded,
-                onToggle = { shortsExpanded = !shortsExpanded }
-            )
-            if (shortsExpanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF161616))
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    ToggleSettingRow(
-                        title = "하단바에 쇼츠 표시",
-                        subtitle = "하단 내비게이션 바의 쇼츠 탭",
-                        checked = settings.showShortsBottomBar,
-                        onCheckedChange = onShowShortsBottomBarChanged
+                .then(if (pendingReleaseUpdate != null) Modifier.blur(14.dp) else Modifier),
+            containerColor = BgObsidian,
+            topBar = {
+                Column {
+                    TopAppBar(
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "설정",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 20.sp
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(AccentRed.copy(alpha = 0.16f))
+                                        .border(1.dp, AccentRed.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "nbanbe",
+                                        color = AccentRed,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = onBack) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "뒤로",
+                                    tint = Color.White
+                                )
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = BgObsidian
+                        )
                     )
-                    ToggleSettingRow(
-                        title = "홈 피드에 쇼츠 표시",
-                        subtitle = "홈 화면 쇼츠 선반 및 카드",
-                        checked = settings.showShortsHome,
-                        onCheckedChange = onShowShortsHomeChanged
-                    )
-                    ToggleSettingRow(
-                        title = "검색 결과에 쇼츠 표시",
-                        subtitle = "검색 목록 내 쇼츠 항목",
-                        checked = settings.showShortsSearch,
-                        onCheckedChange = onShowShortsSearchChanged
-                    )
-                    ToggleSettingRow(
-                        title = "채널에 쇼츠 표시",
-                        subtitle = "채널 페이지 쇼츠 탭 및 목록",
-                        checked = settings.showShortsChannel,
-                        onCheckedChange = onShowShortsChannelChanged
-                    )
-                    ToggleSettingRow(
-                        title = "구독 피드에 쇼츠 표시",
-                        subtitle = "구독 탭 쇼츠 선반 및 항목",
-                        checked = settings.showShortsSubscriptions,
-                        onCheckedChange = onShowShortsSubscriptionsChanged
-                    )
+                    HorizontalDivider(color = DividerSubtle, thickness = 1.dp)
                 }
             }
-
-            ToggleSettingRow(
-                title = "쇼츠 URL → 일반 플레이어 리다이렉트",
-                subtitle = "/shorts/ 링크 접속 시 /watch?v= 일반 플레이어로 자동 전환",
-                checked = settings.redirectShortsToWatch,
-                onCheckedChange = onRedirectShortsChanged
-            )
-            ToggleSettingRow(
-                title = "쇼츠 자동 다음 영상 재생",
-                subtitle = "쇼츠 영상이 끝나면 자동으로 다음 쇼츠로 이동",
-                checked = settings.autoNextShorts,
-                onCheckedChange = onAutoNextShortsChanged
-            )
-
-            val postsShownLabels = buildList {
-                if (settings.showPostsHome) add("홈")
-                if (settings.showPostsSubscriptions) add("구독")
-                if (settings.showPostsSearch) add("검색")
-                if (settings.showPostsChannel) add("채널")
-            }
-            val postsSummary = if (postsShownLabels.isEmpty()) "모두 숨김" else "표시: ${postsShownLabels.joinToString(", ")}"
-
-            ExpandableGroupHeader(
-                title = "게시물(커뮤니티) 표시 위치",
-                summary = postsSummary,
-                expanded = postsExpanded,
-                onToggle = { postsExpanded = !postsExpanded }
-            )
-            if (postsExpanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF161616))
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    ToggleSettingRow(
-                        title = "홈 피드에 게시물 표시",
-                        subtitle = "홈 화면 커뮤니티 게시물",
-                        checked = settings.showPostsHome,
-                        onCheckedChange = onShowPostsHomeChanged
-                    )
-                    ToggleSettingRow(
-                        title = "구독 피드에 게시물 표시",
-                        subtitle = "구독 탭 커뮤니티 게시물",
-                        checked = settings.showPostsSubscriptions,
-                        onCheckedChange = onShowPostsSubscriptionsChanged
-                    )
-                    ToggleSettingRow(
-                        title = "검색 결과에 게시물 표시",
-                        subtitle = "검색 결과 커뮤니티 게시물",
-                        checked = settings.showPostsSearch,
-                        onCheckedChange = onShowPostsSearchChanged
-                    )
-                    ToggleSettingRow(
-                        title = "채널에 게시물 표시",
-                        subtitle = "채널 페이지 게시물(커뮤니티) 탭",
-                        checked = settings.showPostsChannel,
-                        onCheckedChange = onShowPostsChannelChanged
-                    )
-                }
-            }
-
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 8.dp),
-                color = Color(0xFF282828)
-            )
-
-            SectionHeader("화면 표시")
-
-            ClickableSettingRow(
-                title = "화면 주사율",
-                value = settings.refreshRateMode.label,
-                subtitle = "120Hz(부드러운 스크롤) 또는 60Hz(배터리 절약) 선택",
-                onClick = { showRefreshRateDialog = true }
-            )
-
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 8.dp),
-                color = Color(0xFF282828)
-            )
-
-            SectionHeader("기타 UI 요소 제거")
-
-            ToggleSettingRow(
-                title = "댓글 제거",
-                subtitle = "영상 하단 댓글 섹션을 숨김",
-                checked = settings.hideComments,
-                onCheckedChange = onHideCommentsChanged
-            )
-            ToggleSettingRow(
-                title = "Gemini / AI 기능 제거",
-                subtitle = "영상 하단 질문하기(Ask) 버튼 및 AI 요약 카드 숨김",
-                checked = settings.hideAiFeatures,
-                onCheckedChange = onHideAiChanged
-            )
-            ToggleSettingRow(
-                title = "디버그 오버레이 표시",
-                subtitle = "영상 로딩 단계·소요 시간·오류 로그를 화면에 실시간 표시",
-                checked = settings.debugOverlayEnabled,
-                onCheckedChange = onDebugOverlayChanged
-            )
-
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 8.dp),
-                color = Color(0xFF282828)
-            )
-
-            SectionHeader("화질 및 백그라운드 재생")
-
-            ClickableSettingRow(
-                title = "일반 영상 선호 화질",
-                value = settings.preferredQuality.label,
-                subtitle = "지정 화질이 없으면 가장 가까운 하위 화질을 자동 선택",
-                onClick = { showQualityDialog = true }
-            )
-
-            ClickableSettingRow(
-                title = "쇼츠(Shorts) 선호 화질",
-                value = settings.preferredShortsQuality.label,
-                subtitle = "쇼츠 재생 시 선호 화질 자동 적용",
-                onClick = { showShortsQualityDialog = true }
-            )
-
-            ToggleSettingRow(
-                title = "SponsorBlock 자동 스킵",
-                subtitle = "영상 속 유튜버 광고(PPL)·인트로·구독 멘트 구간 자동 건너뛰기",
-                checked = settings.sponsorBlockEnabled,
-                onCheckedChange = onSponsorBlockChanged
-            )
-
-            val sleepLabel = sleepTimerRemainingSeconds?.let { sec ->
-                val mins = sec / 60L
-                val secs = sec % 60L
-                String.format(Locale.US, "남은 시간 %02d:%02d", mins, secs)
-            } ?: "꺼짐"
-            ClickableSettingRow(
-                title = "취침 타이머",
-                value = sleepLabel,
-                subtitle = "지정한 시간이 지나면 영상/백그라운드 재생을 자동으로 일시정지",
-                onClick = { showSleepTimerDialog = true }
-            )
-
-            ToggleSettingRow(
-                title = "백그라운드 재생",
-                subtitle = "앱을 백그라운드로 전환해도 재생 유지 및 알림창 컨트롤 제공",
-                checked = settings.backgroundPlayEnabled,
-                onCheckedChange = onBackgroundPlayChanged
-            )
-
-            ToggleSettingRow(
-                title = "자동 PiP (Picture-in-Picture)",
-                subtitle = "영상 재생 중 홈 버튼 입력 시 16:9 PiP 창으로 자동 전환",
-                checked = settings.autoPipEnabled,
-                onCheckedChange = onAutoPipChanged
-            )
-
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 8.dp),
-                color = Color(0xFF282828)
-            )
-
-            SectionHeader("광고 차단 확장 (uBlock Origin)")
-
-            InfoRow(label = "설치된 확장", value = settings.installedAdBlockerName)
-            InfoRow(label = "현재 버전", value = settings.installedAdBlockerVersion)
-            InfoRow(
-                label = "마지막 업데이트",
-                value = formatTimestamp(settings.lastAdBlockerUpdateMillis)
-            )
-
-            if (settings.adBlockerStatusMessage.isNotBlank()) {
-                Text(
-                    text = settings.adBlockerStatusMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF90CAF9),
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Button(
-                onClick = onManualUpdateClick,
-                enabled = !isUpdatingExtension,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (isUpdatingExtension) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = Color.White
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("확장 업데이트 확인 중...")
-                } else {
-                    Icon(Icons.Default.Refresh, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("수동 업데이트 확인")
-                }
-            }
-
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 12.dp),
-                color = Color(0xFF282828)
-            )
-
-            SectionHeader("앱 정보")
-
-            InfoRow(
-                label = "현재 앱 버전",
-                value = "v${BuildConfig.ACTIVE_VERSION} (${BuildConfig.BUILD_CHANNEL})"
-            )
-            InfoRow(
-                label = "디버그 버전",
-                value = "v${BuildConfig.DEBUG_VERSION}"
-            )
-            InfoRow(
-                label = "릴리즈 버전",
-                value = "v${BuildConfig.RELEASE_VERSION}"
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
+        ) { innerPadding ->
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF1A1A1A))
-                    .border(1.dp, Color(0xFF333333), RoundedCornerShape(12.dp))
-                    .clickable {
-                        runCatching {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(BuildConfig.GITHUB_URL))
-                            context.startActivity(intent)
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // 1. Content Filtering Card
+                SettingsSectionCard(
+                    title = "콘텐츠 필터링",
+                    icon = Icons.Default.FilterList,
+                    accent = AccentRed
+                ) {
+                    val shortsShownLabels = buildList {
+                        if (settings.showShortsBottomBar) add("하단바")
+                        if (settings.showShortsHome) add("홈")
+                        if (settings.showShortsSearch) add("검색")
+                        if (settings.showShortsChannel) add("채널")
+                        if (settings.showShortsSubscriptions) add("구독")
+                    }
+                    val shortsSummary =
+                        if (shortsShownLabels.isEmpty()) "모두 숨김"
+                        else "표시: ${shortsShownLabels.joinToString(", ")}"
+
+                    ExpandableGroupRow(
+                        title = "쇼츠(Shorts) 표시 위치",
+                        summary = shortsSummary,
+                        expanded = shortsExpanded,
+                        onToggle = { shortsExpanded = !shortsExpanded }
+                    )
+                    AnimatedVisibility(
+                        visible = shortsExpanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp, bottom = 4.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CardInner)
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            ToggleSettingRow(
+                                title = "하단바에 쇼츠 표시",
+                                subtitle = "하단 내비게이션 바의 쇼츠 탭",
+                                checked = settings.showShortsBottomBar,
+                                onCheckedChange = onShowShortsBottomBarChanged
+                            )
+                            CardRowDivider()
+                            ToggleSettingRow(
+                                title = "홈 피드에 쇼츠 표시",
+                                subtitle = "홈 화면 쇼츠 선반 및 카드",
+                                checked = settings.showShortsHome,
+                                onCheckedChange = onShowShortsHomeChanged
+                            )
+                            CardRowDivider()
+                            ToggleSettingRow(
+                                title = "검색 결과에 쇼츠 표시",
+                                subtitle = "검색 목록 내 쇼츠 항목",
+                                checked = settings.showShortsSearch,
+                                onCheckedChange = onShowShortsSearchChanged
+                            )
+                            CardRowDivider()
+                            ToggleSettingRow(
+                                title = "채널에 쇼츠 표시",
+                                subtitle = "채널 페이지 쇼츠 탭 및 목록",
+                                checked = settings.showShortsChannel,
+                                onCheckedChange = onShowShortsChannelChanged
+                            )
+                            CardRowDivider()
+                            ToggleSettingRow(
+                                title = "구독 피드에 쇼츠 표시",
+                                subtitle = "구독 탭 쇼츠 선반 및 항목",
+                                checked = settings.showShortsSubscriptions,
+                                onCheckedChange = onShowShortsSubscriptionsChanged
+                            )
                         }
                     }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = GitHubIcon,
-                    contentDescription = "GitHub",
-                    tint = Color.White,
-                    modifier = Modifier.size(26.dp)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "GitHub",
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold
+
+                    CardRowDivider()
+                    ToggleSettingRow(
+                        title = "쇼츠 → 일반 플레이어 전환",
+                        subtitle = "/shorts/ 링크 접속 시 /watch?v= 플레이어로 자동 전환",
+                        checked = settings.redirectShortsToWatch,
+                        onCheckedChange = onRedirectShortsChanged
                     )
-                    Text(
-                        text = BuildConfig.GITHUB_URL,
-                        color = Color(0xFF90CAF9),
-                        style = MaterialTheme.typography.bodySmall
+                    CardRowDivider()
+                    ToggleSettingRow(
+                        title = "쇼츠 자동 다음 영상",
+                        subtitle = "쇼츠 재생이 끝나면 자동으로 다음 쇼츠로 이동",
+                        checked = settings.autoNextShorts,
+                        onCheckedChange = onAutoNextShortsChanged
+                    )
+
+                    CardRowDivider()
+                    val postsShownLabels = buildList {
+                        if (settings.showPostsHome) add("홈")
+                        if (settings.showPostsSubscriptions) add("구독")
+                        if (settings.showPostsSearch) add("검색")
+                        if (settings.showPostsChannel) add("채널")
+                    }
+                    val postsSummary =
+                        if (postsShownLabels.isEmpty()) "모두 숨김"
+                        else "표시: ${postsShownLabels.joinToString(", ")}"
+
+                    ExpandableGroupRow(
+                        title = "게시물(커뮤니티) 표시 위치",
+                        summary = postsSummary,
+                        expanded = postsExpanded,
+                        onToggle = { postsExpanded = !postsExpanded }
+                    )
+                    AnimatedVisibility(
+                        visible = postsExpanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp, bottom = 4.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CardInner)
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            ToggleSettingRow(
+                                title = "홈 피드에 게시물 표시",
+                                subtitle = "홈 화면 커뮤니티 게시물",
+                                checked = settings.showPostsHome,
+                                onCheckedChange = onShowPostsHomeChanged
+                            )
+                            CardRowDivider()
+                            ToggleSettingRow(
+                                title = "구독 피드에 게시물 표시",
+                                subtitle = "구독 탭 커뮤니티 게시물",
+                                checked = settings.showPostsSubscriptions,
+                                onCheckedChange = onShowPostsSubscriptionsChanged
+                            )
+                            CardRowDivider()
+                            ToggleSettingRow(
+                                title = "검색 결과에 게시물 표시",
+                                subtitle = "검색 결과 커뮤니티 게시물",
+                                checked = settings.showPostsSearch,
+                                onCheckedChange = onShowPostsSearchChanged
+                            )
+                            CardRowDivider()
+                            ToggleSettingRow(
+                                title = "채널에 게시물 표시",
+                                subtitle = "채널 페이지 게시물(커뮤니티) 탭",
+                                checked = settings.showPostsChannel,
+                                onCheckedChange = onShowPostsChannelChanged
+                            )
+                        }
+                    }
+                }
+
+                // 2. Playback & Quality Card
+                SettingsSectionCard(
+                    title = "재생 및 화질",
+                    icon = Icons.Default.PlayCircle,
+                    accent = AccentBlue
+                ) {
+                    ClickableSettingRow(
+                        title = "일반 영상 선호 화질",
+                        value = settings.preferredQuality.label,
+                        subtitle = "지정 화질이 없으면 가장 가까운 하위 화질 선택",
+                        accent = AccentBlue,
+                        onClick = { showQualityDialog = true }
+                    )
+                    CardRowDivider()
+                    ClickableSettingRow(
+                        title = "쇼츠(Shorts) 선호 화질",
+                        value = settings.preferredShortsQuality.label,
+                        subtitle = "쇼츠 재생 시 선호 화질 자동 적용",
+                        accent = AccentBlue,
+                        onClick = { showShortsQualityDialog = true }
+                    )
+                    CardRowDivider()
+                    ToggleSettingRow(
+                        title = "SponsorBlock 자동 스킵",
+                        subtitle = "영상 속 유튜버 광고(PPL)·인트로·구독 멘트 자동 건너뛰기",
+                        checked = settings.sponsorBlockEnabled,
+                        onCheckedChange = onSponsorBlockChanged
+                    )
+                    CardRowDivider()
+                    val sleepLabel = sleepTimerRemainingSeconds?.let { sec ->
+                        val mins = sec / 60L
+                        val secs = sec % 60L
+                        String.format(Locale.US, "%02d:%02d 남음", mins, secs)
+                    } ?: "꺼짐"
+                    ClickableSettingRow(
+                        title = "취침 타이머",
+                        value = sleepLabel,
+                        subtitle = "지정한 시간이 지나면 영상/백그라운드 재생 자동 일시정지",
+                        accent = if (sleepTimerRemainingSeconds != null) AccentAmber else AccentBlue,
+                        onClick = { showSleepTimerDialog = true }
+                    )
+                    CardRowDivider()
+                    ToggleSettingRow(
+                        title = "백그라운드 재생",
+                        subtitle = "화면 꺼짐·앱 전환 시에도 재생 유지 및 알림창 컨트롤 제공",
+                        checked = settings.backgroundPlayEnabled,
+                        onCheckedChange = onBackgroundPlayChanged
+                    )
+                    CardRowDivider()
+                    ToggleSettingRow(
+                        title = "자동 PiP (Picture-in-Picture)",
+                        subtitle = "영상 재생 중 홈으로 이동 시 PiP 창으로 자동 전환",
+                        checked = settings.autoPipEnabled,
+                        onCheckedChange = onAutoPipChanged
                     )
                 }
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                    contentDescription = "외부 링크 열기",
-                    tint = Color(0xFFAAAAAA),
-                    modifier = Modifier.size(18.dp)
-                )
-            }
 
-            Spacer(modifier = Modifier.height(24.dp))
+                // 3. Display & UI Card
+                SettingsSectionCard(
+                    title = "화면 및 인터페이스",
+                    icon = Icons.Default.Tune,
+                    accent = AccentPurple
+                ) {
+                    ClickableSettingRow(
+                        title = "화면 주사율",
+                        value = settings.refreshRateMode.label,
+                        subtitle = "120Hz(부드러운 스크롤) 또는 60Hz(배터리 절약)",
+                        accent = AccentPurple,
+                        onClick = { showRefreshRateDialog = true }
+                    )
+                    CardRowDivider()
+                    ToggleSettingRow(
+                        title = "댓글 제거",
+                        subtitle = "일반 영상 댓글 섹션과 쇼츠 댓글 버튼 숨김",
+                        checked = settings.hideComments,
+                        onCheckedChange = onHideCommentsChanged
+                    )
+                    CardRowDivider()
+                    ToggleSettingRow(
+                        title = "Gemini / AI 기능 제거",
+                        subtitle = "영상 하단 질문하기(Ask) 버튼 및 AI 요약 카드 숨김",
+                        checked = settings.hideAiFeatures,
+                        onCheckedChange = onHideAiChanged
+                    )
+                    CardRowDivider()
+                    ToggleSettingRow(
+                        title = "디버그 오버레이 표시",
+                        subtitle = "영상 로딩 단계·네트워크·오류 로그 실시간 표시 (드래그 이동)",
+                        checked = settings.debugOverlayEnabled,
+                        onCheckedChange = onDebugOverlayChanged
+                    )
+                }
+
+                // 4. Ad-Blocker Card
+                SettingsSectionCard(
+                    title = "광고 차단 확장 (uBlock Origin)",
+                    icon = Icons.Default.Shield,
+                    accent = AccentGreen
+                ) {
+                    InfoRow(label = "설치된 확장", value = settings.installedAdBlockerName)
+                    InfoRow(label = "현재 버전", value = settings.installedAdBlockerVersion)
+                    InfoRow(
+                        label = "마지막 업데이트",
+                        value = formatTimestamp(settings.lastAdBlockerUpdateMillis)
+                    )
+
+                    if (settings.adBlockerStatusMessage.isNotBlank()) {
+                        Text(
+                            text = settings.adBlockerStatusMessage,
+                            color = AccentBlue,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Button(
+                        onClick = onManualUpdateClick,
+                        enabled = !isUpdatingExtension,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CardInner,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
+                    ) {
+                        if (isUpdatingExtension) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = AccentGreen
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("확장 업데이트 확인 중...", fontWeight = FontWeight.SemiBold)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                tint = AccentGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("uBlock 수동 업데이트 확인", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                // 5. App Info & GitHub Release Update Card
+                SettingsSectionCard(
+                    title = "앱 정보 및 업데이트",
+                    icon = Icons.Default.SystemUpdate,
+                    accent = AccentAmber
+                ) {
+                    InfoRow(
+                        label = "현재 앱 버전",
+                        value = "v${BuildConfig.ACTIVE_VERSION} (${BuildConfig.BUILD_CHANNEL})"
+                    )
+                    InfoRow(label = "디버그 버전", value = "v${BuildConfig.DEBUG_VERSION}")
+                    InfoRow(label = "릴리즈 버전", value = "v${BuildConfig.RELEASE_VERSION}")
+
+                    if (appUpdateStatusMsg.isNotBlank()) {
+                        Text(
+                            text = appUpdateStatusMsg,
+                            color = AccentGreen,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Button(
+                        onClick = {
+                            if (isCheckingAppUpdate) return@Button
+                            isCheckingAppUpdate = true
+                            appUpdateStatusMsg = ""
+                            scope.launch {
+                                when (
+                                    val result = AppUpdateChecker.checkLatestRelease(
+                                        githubRepo = BuildConfig.GITHUB_REPO,
+                                        currentVersion = BuildConfig.ACTIVE_VERSION
+                                    )
+                                ) {
+                                    is UpdateCheckResult.UpdateAvailable -> {
+                                        appUpdateStatusMsg = "새 버전 v${result.release.latestVersion} 발견!"
+                                        pendingReleaseUpdate = result.release
+                                    }
+                                    is UpdateCheckResult.UpToDate -> {
+                                        appUpdateStatusMsg =
+                                            "현재 최신 버전입니다 (v${result.currentVersion})"
+                                    }
+                                    is UpdateCheckResult.Error -> {
+                                        appUpdateStatusMsg = result.message
+                                    }
+                                }
+                                isCheckingAppUpdate = false
+                            }
+                        },
+                        enabled = !isCheckingAppUpdate,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AccentRed,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                    ) {
+                        if (isCheckingAppUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("최신 버전 확인 중...", fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.SystemUpdate,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("앱 최신 버전 확인", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CardInner)
+                            .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
+                            .clickable {
+                                runCatching {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(BuildConfig.GITHUB_URL))
+                                    context.startActivity(intent)
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = GitHubIcon,
+                            contentDescription = "GitHub",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "GitHub",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = BuildConfig.GITHUB_URL,
+                                color = AccentBlue,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "외부 링크 열기",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(20.dp))
+            }
+        }
+
+        // Blurred-background Update Confirmation Modal
+        val release = pendingReleaseUpdate
+        if (release != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x9905060A))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { /* Keep focus on explicit 네 / 아니요 buttons */ }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.88f)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color(0xF2171A23))
+                        .border(1.dp, Color(0xFF333A4D), RoundedCornerShape(24.dp))
+                        .padding(22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(AccentRed.copy(alpha = 0.16f))
+                            .border(1.dp, AccentRed.copy(alpha = 0.4f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SystemUpdate,
+                            contentDescription = null,
+                            tint = AccentRed,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text(
+                        text = "새로운 버전이 있습니다",
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CardInner)
+                            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "v${release.currentVersion}  →  v${release.latestVersion}",
+                            color = AccentGreen,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text(
+                        text = "지금 업데이트 하시겠습니까?",
+                        color = Color(0xFFE5E9F2),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center
+                    )
+
+                    if (release.releaseNotes.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = release.releaseNotes,
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF10131A))
+                                .padding(10.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { pendingReleaseUpdate = null },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = Color(0xFFD0D6E2)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                        ) {
+                            Text("아니요", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        }
+
+                        Button(
+                            onClick = {
+                                val targetUrl = release.downloadUrl.ifBlank { release.releasePageUrl }
+                                pendingReleaseUpdate = null
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AccentRed,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                        ) {
+                            Text("네", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 
     if (showQualityDialog) {
-        AlertDialog(
-            onDismissRequest = { showQualityDialog = false },
-            title = { Text("일반 영상 선호 화질 선택") },
-            text = {
-                Column {
-                    VideoQuality.entries.forEach { quality ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onQualitySelected(quality)
-                                    showQualityDialog = false
-                                }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = settings.preferredQuality == quality,
-                                onClick = {
-                                    onQualitySelected(quality)
-                                    showQualityDialog = false
-                                }
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(text = quality.label)
-                        }
-                    }
-                }
+        ModernSelectionDialog(
+            title = "일반 영상 선호 화질",
+            options = VideoQuality.entries.map { it to it.label },
+            selected = settings.preferredQuality,
+            onSelect = {
+                onQualitySelected(it)
+                showQualityDialog = false
             },
-            confirmButton = {
-                TextButton(onClick = { showQualityDialog = false }) {
-                    Text("닫기")
-                }
-            }
+            onDismiss = { showQualityDialog = false }
         )
     }
 
     if (showShortsQualityDialog) {
-        AlertDialog(
-            onDismissRequest = { showShortsQualityDialog = false },
-            title = { Text("쇼츠(Shorts) 선호 화질 선택") },
-            text = {
-                Column {
-                    VideoQuality.entries.forEach { quality ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onShortsQualitySelected(quality)
-                                    showShortsQualityDialog = false
-                                }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = settings.preferredShortsQuality == quality,
-                                onClick = {
-                                    onShortsQualitySelected(quality)
-                                    showShortsQualityDialog = false
-                                }
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(text = quality.label)
-                        }
-                    }
-                }
+        ModernSelectionDialog(
+            title = "쇼츠(Shorts) 선호 화질",
+            options = VideoQuality.entries.map { it to it.label },
+            selected = settings.preferredShortsQuality,
+            onSelect = {
+                onShortsQualitySelected(it)
+                showShortsQualityDialog = false
             },
-            confirmButton = {
-                TextButton(onClick = { showShortsQualityDialog = false }) {
-                    Text("닫기")
-                }
-            }
+            onDismiss = { showShortsQualityDialog = false }
         )
     }
 
@@ -541,95 +810,83 @@ fun SettingsScreen(
             60 to "60분 후 정지",
             90 to "90분 후 정지"
         )
-        AlertDialog(
-            onDismissRequest = { showSleepTimerDialog = false },
-            title = { Text("취침 타이머 설정") },
-            text = {
-                Column {
-                    options.forEach { (minutes, label) ->
-                        val isSelected = if (minutes == 0) {
-                            sleepTimerRemainingSeconds == null
-                        } else {
-                            false
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onSleepTimerMinutesSelected(minutes)
-                                    showSleepTimerDialog = false
-                                }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = isSelected,
-                                onClick = {
-                                    onSleepTimerMinutesSelected(minutes)
-                                    showSleepTimerDialog = false
-                                }
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(text = label)
-                        }
-                    }
-                }
+        ModernSelectionDialog(
+            title = "취침 타이머 설정",
+            options = options,
+            selected = if (sleepTimerRemainingSeconds == null) 0 else -1,
+            onSelect = {
+                onSleepTimerMinutesSelected(it)
+                showSleepTimerDialog = false
             },
-            confirmButton = {
-                TextButton(onClick = { showSleepTimerDialog = false }) {
-                    Text("닫기")
-                }
-            }
+            onDismiss = { showSleepTimerDialog = false }
         )
     }
 
     if (showRefreshRateDialog) {
-        AlertDialog(
-            onDismissRequest = { showRefreshRateDialog = false },
-            title = { Text("화면 주사율 선택") },
-            text = {
-                Column {
-                    RefreshRateMode.entries.forEach { mode ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onRefreshRateModeSelected(mode)
-                                    showRefreshRateDialog = false
-                                }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = settings.refreshRateMode == mode,
-                                onClick = {
-                                    onRefreshRateModeSelected(mode)
-                                    showRefreshRateDialog = false
-                                }
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(text = mode.label)
-                        }
-                    }
-                }
+        ModernSelectionDialog(
+            title = "화면 주사율 선택",
+            options = RefreshRateMode.entries.map { it to it.label },
+            selected = settings.refreshRateMode,
+            onSelect = {
+                onRefreshRateModeSelected(it)
+                showRefreshRateDialog = false
             },
-            confirmButton = {
-                TextButton(onClick = { showRefreshRateDialog = false }) {
-                    Text("닫기")
-                }
-            }
+            onDismiss = { showRefreshRateDialog = false }
         )
     }
 }
 
 @Composable
-private fun SectionHeader(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.Bold,
-        color = Color(0xFFFF5252),
-        modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)
+private fun SettingsSectionCard(
+    title: String,
+    icon: ImageVector,
+    accent: Color,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(CardSurface)
+            .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+            .padding(14.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(bottom = 10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(accent.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        content()
+    }
+}
+
+@Composable
+private fun CardRowDivider() {
+    HorizontalDivider(
+        color = DividerSubtle,
+        thickness = 1.dp,
+        modifier = Modifier.padding(vertical = 2.dp)
     )
 }
 
@@ -643,24 +900,38 @@ private fun ToggleSettingRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
             .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 6.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = Color.White
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
             )
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFA0A0A0)
+                color = TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = AccentRed,
+                uncheckedThumbColor = Color(0xFFB0B7C6),
+                uncheckedTrackColor = Color(0xFF282D3B),
+                uncheckedBorderColor = Color(0xFF363C4E)
+            )
+        )
     }
 }
 
@@ -669,68 +940,58 @@ private fun ClickableSettingRow(
     title: String,
     value: String,
     subtitle: String,
+    accent: Color,
     onClick: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = Color.White
-            )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = Color(0xFFFF8A80)
-            )
-        }
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = Color(0xFFA0A0A0)
-        )
-    }
-}
-
-@Composable
-private fun InfoRow(label: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color(0xFFB3B3B3)
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color.White
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(accent.copy(alpha = 0.14f))
+                .padding(horizontal = 9.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = value,
+                color = accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Spacer(modifier = Modifier.width(2.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = TextSecondary,
+            modifier = Modifier.size(18.dp)
         )
     }
 }
 
-private fun formatTimestamp(millis: Long): String {
-    if (millis <= 0L) return "기록 없음"
-    val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-    return formatter.format(Date(millis))
-}
-
 @Composable
-private fun ExpandableGroupHeader(
+private fun ExpandableGroupRow(
     title: String,
     summary: String,
     expanded: Boolean,
@@ -740,30 +1001,117 @@ private fun ExpandableGroupHeader(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF1A1A1A))
             .clickable(onClick = onToggle)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 color = Color.White,
-                style = MaterialTheme.typography.bodyLarge,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Medium
             )
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = summary,
-                color = Color(0xFF90CAF9),
-                style = MaterialTheme.typography.bodySmall
+                color = AccentBlue,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
             )
         }
         Icon(
             imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
             contentDescription = if (expanded) "접기" else "펼치기",
-            tint = Color(0xFFAAAAAA)
+            tint = TextSecondary
         )
     }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 5.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = TextSecondary,
+            fontSize = 13.sp
+        )
+        Text(
+            text = value,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun <T> ModernSelectionDialog(
+    title: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF171A23),
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Text(text = title, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                options.forEach { (item, label) ->
+                    val isSelected = item == selected
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSelected) AccentRed.copy(alpha = 0.12f) else Color.Transparent)
+                            .clickable { onSelect(item) }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = isSelected,
+                            onClick = { onSelect(item) },
+                            colors = RadioButtonDefaults.colors(
+                                selectedColor = AccentRed,
+                                unselectedColor = TextSecondary
+                            )
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = label,
+                            color = if (isSelected) Color.White else Color(0xFFD0D6E2),
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("닫기", color = AccentBlue, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
+}
+
+private fun formatTimestamp(millis: Long): String {
+    if (millis <= 0L) return "기록 없음"
+    val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+    return formatter.format(Date(millis))
 }
 
 private val GitHubIcon: ImageVector by lazy {

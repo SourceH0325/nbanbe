@@ -29,6 +29,8 @@
   let videoOnlyMode = false;
   let backgroundMode = false;
   let allowExplicitPause = false;
+  let explicitlyPausedInVideoOnly = false;
+  let videoOnlyWatchdogTimer = null;
   let lastUserGestureTime = 0;
   let miniTransitionProtectUntil = 0;
   let origMediaPause = null;
@@ -1056,6 +1058,58 @@
   let debugResourceObserver = null;
   let debugVideoPlaybackCountForTrace = 0;
 
+  // Guard against delayed-load (~5-10s SABR/ad backoff) causing video to start at ~10s instead of 0:00
+  let delayedStartVideoId = "";
+  let delayedStartNavAt = 0;
+  let delayedStartHandled = false;
+  let userSeekedCurrentVideo = false;
+
+  function hasExplicitStartTimeInUrl() {
+    try {
+      const params = new URLSearchParams(location.search);
+      const t = params.get("t") || params.get("start");
+      if (t && parseFloat(t) > 0) return true;
+      if (location.hash && /t=\d+/i.test(location.hash)) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  function resetDelayedStartTracker(vid) {
+    if (!vid) return;
+    delayedStartVideoId = vid;
+    delayedStartNavAt = performance.now();
+    delayedStartHandled = false;
+    userSeekedCurrentVideo = false;
+  }
+
+  function fixDelayedStartOffsetIfNeeded(video) {
+    if (!video || delayedStartHandled || location.pathname !== "/watch") return;
+    const vid = extractVideoId() || "";
+    if (!vid || vid !== delayedStartVideoId) return;
+    if (hasExplicitStartTimeInUrl() || userSeekedCurrentVideo || sponsorSkippedIds.size > 0) {
+      delayedStartHandled = true;
+      return;
+    }
+    const elapsedMs = performance.now() - delayedStartNavAt;
+    const cur = video.currentTime;
+    const dur = video.duration;
+    if (elapsedMs >= 3000 && isFinite(cur) && cur >= 2.0 && cur <= 30.0 && (!isFinite(dur) || dur > 35)) {
+      delayedStartHandled = true;
+      try {
+        video.currentTime = 0;
+        sendDebugEvent(
+          "STAGE",
+          "FIX",
+          "지연 로딩 후 0:00 시작 보정 (" + cur.toFixed(1) + "s → 0.0s)",
+          "",
+          false
+        );
+      } catch (_) {}
+    } else if (isFinite(cur) && cur < 2.0) {
+      delayedStartHandled = true;
+    }
+  }
+
   function getDebugElapsedMs() {
     return Math.max(0, Math.round(performance.now() - debugLoadStartTime));
   }
@@ -1082,6 +1136,7 @@
     debugLoadStartTime = performance.now();
     debugTracedVideoId = vid;
     debugVideoPlaybackCountForTrace = 0;
+    resetDelayedStartTracker(vid);
     sendDebugEvent(
       "STAGE",
       "LOAD",
@@ -1352,8 +1407,14 @@
       });
       video.addEventListener("loadeddata", () => {
         sendDebugEvent("STAGE", "VIDEO", "첫 프레임 디코딩 완료 (loadeddata)", "loadeddata", false);
+        fixDelayedStartOffsetIfNeeded(video);
       });
       video.addEventListener("durationchange", () => reportVideoState(video));
+      video.addEventListener("seeking", () => {
+        if (Date.now() - lastUserGestureTime < 1500) {
+          userSeekedCurrentVideo = true;
+        }
+      });
       video.addEventListener("seeked", () => reportVideoState(video));
       video.addEventListener("canplay", () => {
         triggerQuality();
@@ -1372,6 +1433,8 @@
         }
       });
       video.addEventListener("playing", () => {
+        explicitlyPausedInVideoOnly = false;
+        fixDelayedStartOffsetIfNeeded(video);
         triggerQuality();
         reportVideoState(video);
         sendDebugEvent("STAGE", "VIDEO", "재생 시작 (playing)", "playing", false);
@@ -1437,9 +1500,61 @@
     } catch (_) {}
   }
 
+  function stopVideoOnlyWatchdog() {
+    if (videoOnlyWatchdogTimer) {
+      clearInterval(videoOnlyWatchdogTimer);
+      videoOnlyWatchdogTimer = null;
+    }
+  }
+
+  function startVideoOnlyWatchdog() {
+    stopVideoOnlyWatchdog();
+    videoOnlyWatchdogTimer = setInterval(() => {
+      if (!videoOnlyMode) {
+        stopVideoOnlyWatchdog();
+        return;
+      }
+      try {
+        bindVideoElement();
+        skipResidualAdIfAny();
+        // Auto-dismiss YouTube's "Video paused. Continue watching?" idle dialog in PiP
+        const confirmBtn = document.querySelector(
+          "yt-confirm-dialog-renderer #confirm-button button, ytm-confirm-dialog-renderer .dialog-buttons button:last-child"
+        );
+        if (confirmBtn && typeof confirmBtn.click === "function") {
+          const dlgText = (confirmBtn.closest("yt-confirm-dialog-renderer, ytm-confirm-dialog-renderer")?.textContent || "").toLowerCase();
+          if (dlgText.includes("계속") || dlgText.includes("continue") || dlgText.includes("시청")) {
+            confirmBtn.click();
+          }
+        }
+        const video = getActiveVideo();
+        if (
+          video &&
+          video.paused &&
+          !video.ended &&
+          !explicitlyPausedInVideoOnly &&
+          !allowExplicitPause &&
+          (Date.now() - lastUserGestureTime > 2000)
+        ) {
+          video.play().catch(() => {});
+        }
+      } catch (_) {}
+    }, 1800);
+  }
+
   function handleVideoOnlyMode(message) {
     videoOnlyMode = !!message.enabled;
     applyRootAttributes();
+
+    if (videoOnlyMode) {
+      if (message.resumeIfPlaying) {
+        explicitlyPausedInVideoOnly = false;
+      }
+      startVideoOnlyWatchdog();
+    } else {
+      explicitlyPausedInVideoOnly = false;
+      stopVideoOnlyWatchdog();
+    }
 
     if (videoOnlyMode && message.resumeIfPlaying) {
       miniTransitionProtectUntil = Date.now() + 2500;
@@ -1509,6 +1624,9 @@
 
   function explicitPauseVideo(video) {
     allowExplicitPause = true;
+    if (videoOnlyMode) {
+      explicitlyPausedInVideoOnly = true;
+    }
     try {
       if (origMediaPause) {
         origMediaPause.call(video.wrappedJSObject || video);
@@ -1526,6 +1644,7 @@
 
     switch (message.command) {
       case "play":
+        explicitlyPausedInVideoOnly = false;
         video.play().catch(() => {});
         break;
       case "pause":
