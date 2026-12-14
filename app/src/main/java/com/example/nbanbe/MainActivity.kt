@@ -268,6 +268,9 @@ class MainActivity : ComponentActivity() {
             engineManager.keepPlaybackSessionActive()
             return
         }
+        if (isImmersiveFullscreen && engineManager.navigationState.value.isFullscreenVideo) {
+            startPortraitAutoExitSensor()
+        }
         engineManager.setBackgroundMode(enabled = false, resumeIfPlaying = false)
         // Never allow normal foreground screen to remain stuck in video-only mode,
         // while preserving playback if we just returned from PiP or background.
@@ -297,6 +300,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         val url = extractIncomingYouTubeUrl(intent)
         if (!url.isNullOrBlank()) {
             showSettingsState = false
@@ -313,6 +317,7 @@ class MainActivity : ComponentActivity() {
                 val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
                 Regex("""https?://(?:m\.|www\.)?(?:youtube\.com|youtu\.be)/\S+""")
                     .find(sharedText)?.value
+                    ?.trimEnd('.', ',', ')', ']', '>', '"', '\'')
             }
             else -> intent.dataString
         }?.trim() ?: return null

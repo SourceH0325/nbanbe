@@ -41,8 +41,19 @@ object AppUpdateChecker {
         }
 
         try {
-            val latestJson = fetchJsonObject("https://api.github.com/repos/$repo/releases/latest")
-                ?: fetchFirstReleaseFromList("https://api.github.com/repos/$repo/releases?per_page=1")
+            val latestResult = fetchJsonObject("https://api.github.com/repos/$repo/releases/latest")
+            if (latestResult.rateLimited) {
+                return@withContext UpdateCheckResult.Error("GitHub API 요청 제한에 도달했습니다. 잠시 후 다시 시도해 주세요.")
+            }
+            val listResult = if (latestResult.json == null) {
+                fetchFirstReleaseFromList("https://api.github.com/repos/$repo/releases?per_page=1")
+            } else {
+                null
+            }
+            if (listResult?.rateLimited == true) {
+                return@withContext UpdateCheckResult.Error("GitHub API 요청 제한에 도달했습니다. 잠시 후 다시 시도해 주세요.")
+            }
+            val latestJson = latestResult.json ?: listResult?.json
                 ?: return@withContext UpdateCheckResult.Error("GitHub에 등록된 릴리즈가 아직 없습니다.")
 
             val rawTag = latestJson.optString("tag_name", "").ifBlank {
@@ -80,30 +91,34 @@ object AppUpdateChecker {
         }
     }
 
-    private fun fetchJsonObject(url: String): JSONObject? {
+    private data class FetchResult(val json: JSONObject?, val rateLimited: Boolean = false)
+
+    private fun fetchJsonObject(url: String): FetchResult {
         val req = Request.Builder()
             .url(url)
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "nbanbe-android")
             .build()
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val body = resp.body?.string() ?: return null
-            return runCatching { JSONObject(body) }.getOrNull()
+            if (resp.code == 403 || resp.code == 429) return FetchResult(null, rateLimited = true)
+            if (!resp.isSuccessful) return FetchResult(null)
+            val body = resp.body?.string() ?: return FetchResult(null)
+            return FetchResult(runCatching { JSONObject(body) }.getOrNull())
         }
     }
 
-    private fun fetchFirstReleaseFromList(url: String): JSONObject? {
+    private fun fetchFirstReleaseFromList(url: String): FetchResult {
         val req = Request.Builder()
             .url(url)
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "nbanbe-android")
             .build()
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val body = resp.body?.string() ?: return null
-            val arr = runCatching { JSONArray(body) }.getOrNull() ?: return null
-            return if (arr.length() > 0) arr.optJSONObject(0) else null
+            if (resp.code == 403 || resp.code == 429) return FetchResult(null, rateLimited = true)
+            if (!resp.isSuccessful) return FetchResult(null)
+            val body = resp.body?.string() ?: return FetchResult(null)
+            val arr = runCatching { JSONArray(body) }.getOrNull() ?: return FetchResult(null)
+            return FetchResult(if (arr.length() > 0) arr.optJSONObject(0) else null)
         }
     }
 

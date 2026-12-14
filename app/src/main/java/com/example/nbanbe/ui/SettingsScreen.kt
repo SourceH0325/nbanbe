@@ -2,6 +2,7 @@ package com.example.nbanbe.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -145,6 +146,10 @@ fun SettingsScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    BackHandler(enabled = pendingReleaseUpdate != null) {
+        pendingReleaseUpdate = null
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(BgObsidian)) {
         Scaffold(

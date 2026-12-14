@@ -1,14 +1,9 @@
 {
-  "_guide": "새 버전 배포 시 아래 4개 항목(versionCode, versionName, debugVersion, releaseVersion)만 수정하세요.",
-  "_comment_versionCode": "[필수 수정] 배포할 때마다 정수 1씩 증가 (1 -> 2 -> 3 ... 안드로이드 덮어쓰기 업데이트용)",
-  "versionCode": 2,
-  "_comment_versionName": "[필수 수정] 공식 앱 버전 (GitHub Release 태그 v1.0.1 과 동일하게 맞춤)",
-  "versionName": "1.0.1",
-  "_comment_debugVersion": "[필수 수정] 디버그 APK 파일명 및 설정 표시용 버전",
-  "debugVersion": "1.0.1-debug",
-  "_comment_releaseVersion": "[필수 수정] 릴리즈 APK 파일명 및 설정 표시용 버전",
-  "releaseVersion": "1.0.1",
-  "_comment_github": "[고정] GitHub 프로필 링크 및 최신 버전 확인용 저장소 (owner/repo)",
+  "versionCode": 3,
+  "versionName": "1.0.2",
+  "debugVersion": "1.0.2-debug",
+  "releaseVersion": "1.0.2",
+  
   "githubUrl": "https://github.com/SourceH",
   "githubRepo": "SourceH/nbanbe"
 }

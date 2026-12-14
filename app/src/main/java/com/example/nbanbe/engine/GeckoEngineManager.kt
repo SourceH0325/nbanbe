@@ -551,32 +551,44 @@ class GeckoEngineManager(
 
     fun seekBy(deltaSeconds: Double) {
         mainHandler.post {
-            val ms = activeGeckoMediaSession
-            if (ms != null) {
-                if (deltaSeconds >= 0) ms.seekForward() else ms.seekBackward()
+            if (customizerPort != null) {
+                sendMediaCommandToExtension("seekBy", JSONObject().put("deltaSeconds", deltaSeconds))
+            } else {
+                val ms = activeGeckoMediaSession
+                if (ms != null) {
+                    if (deltaSeconds >= 0) ms.seekForward() else ms.seekBackward()
+                }
             }
-            sendMediaCommandToExtension("seekBy", JSONObject().put("deltaSeconds", deltaSeconds))
         }
     }
 
     fun seekTo(positionSeconds: Double) {
         mainHandler.post {
-            activeGeckoMediaSession?.seekTo(positionSeconds, false)
-            sendMediaCommandToExtension("seekTo", JSONObject().put("positionSeconds", positionSeconds))
+            if (customizerPort != null) {
+                sendMediaCommandToExtension("seekTo", JSONObject().put("positionSeconds", positionSeconds))
+            } else {
+                activeGeckoMediaSession?.seekTo(positionSeconds, false)
+            }
         }
     }
 
     fun skipToNext() {
         mainHandler.post {
-            activeGeckoMediaSession?.nextTrack()
-            sendMediaCommandToExtension("next")
+            if (customizerPort != null) {
+                sendMediaCommandToExtension("next")
+            } else {
+                activeGeckoMediaSession?.nextTrack()
+            }
         }
     }
 
     fun skipToPrevious() {
         mainHandler.post {
-            activeGeckoMediaSession?.previousTrack()
-            sendMediaCommandToExtension("previous")
+            if (customizerPort != null) {
+                sendMediaCommandToExtension("previous")
+            } else {
+                activeGeckoMediaSession?.previousTrack()
+            }
         }
     }
 
@@ -717,6 +729,11 @@ class GeckoEngineManager(
                     val isWatch = json.optBoolean("isWatchPage", false)
                     val isShorts = json.optBoolean("isShortsPage", false)
                     val isPlaying = json.optBoolean("isPlaying", false)
+                    val stateUrl = json.optString("url", "")
+                    // While Mini Player is active, ignore non-watch states emitted by the top browsing tab
+                    if (miniPlayerSession != null && !isWatch && !isShorts && stateUrl != miniWatchUrl) {
+                        return
+                    }
                     if (isPlaying) {
                         lastPlayingAtMs = SystemClock.elapsedRealtime()
                     }
@@ -725,15 +742,27 @@ class GeckoEngineManager(
                     val duration = json.optDouble("durationSeconds", 0.0)
                     val position = json.optDouble("positionSeconds", 0.0)
                     _mediaState.update { current ->
+                        val isNewVideo = videoId.isNotBlank() &&
+                            current.videoId.isNotBlank() &&
+                            videoId != current.videoId
                         current.copy(
                             isWatchPage = isWatch || isShorts || (miniPlayerSession != null),
                             isShortsPage = isShorts,
                             isPlaying = if (activeGeckoMediaSession == null) isPlaying else current.isPlaying,
                             isActive = current.isActive || ((isWatch || isShorts) && isPlaying),
-                            title = if (title.isNotBlank() && current.title == "YouTube") title else current.title,
+                            title = if (title.isNotBlank() && (current.title == "YouTube" || isNewVideo)) title else current.title,
+                            artist = if (isNewVideo) "" else current.artist,
                             videoId = if (videoId.isNotBlank()) videoId else current.videoId,
-                            durationSeconds = if (duration > 0.0) duration else current.durationSeconds,
-                            positionSeconds = if (position >= 0.0 && duration > 0.0) position else current.positionSeconds
+                            durationSeconds = when {
+                                duration > 0.0 -> duration
+                                isNewVideo -> 0.0
+                                else -> current.durationSeconds
+                            },
+                            positionSeconds = when {
+                                position >= 0.0 && duration > 0.0 -> position
+                                isNewVideo -> 0.0
+                                else -> current.positionSeconds
+                            }
                         )
                     }
                 }
@@ -803,8 +832,7 @@ class GeckoEngineManager(
     // Ad-Blocker Installation & Automatic Update (uBOL with uBO Fallback)
     // -------------------------------------------------------------------------
     suspend fun ensureAdBlockerInstalled(forceCheck: Boolean): Boolean {
-        if (_isUpdatingExtension.value) return false
-        _isUpdatingExtension.value = true
+        if (!_isUpdatingExtension.compareAndSet(expect = false, update = true)) return false
         return try {
             withContext(Dispatchers.Main.immediate) {
                 registerExtensionPromptDelegate()

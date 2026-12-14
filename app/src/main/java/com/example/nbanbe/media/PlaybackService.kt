@@ -57,7 +57,9 @@ class PlaybackService : Service() {
 
         fun startOrUpdate(context: Context) {
             val intent = Intent(context, PlaybackService::class.java)
-            ContextCompat.startForegroundService(context, intent)
+            runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }
         }
 
         fun stop(context: Context) {
@@ -128,13 +130,20 @@ class PlaybackService : Service() {
 
         val currentState = engineManager.mediaState.value
         val notification = buildNotification(currentState)
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        )
-        return START_STICKY
+        val startedForeground = runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+            true
+        }.getOrDefault(false)
+        if (!startedForeground) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -200,6 +209,7 @@ class PlaybackService : Service() {
 
     private fun loadArtworkForVideo(videoId: String) {
         cachedArtworkVideoId = videoId
+        cachedArtworkBitmap = null
         serviceScope.launch {
             val bitmap = withContext(Dispatchers.IO) {
                 fetchThumbnailBitmap(videoId)

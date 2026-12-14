@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "nbanbe YouTube Customizer",
-  "version": "1.9.42",
+  "version": "1.9.44",
   "description": "YouTube UI customization, quality pinning, and background playback helper for nbanbe.",
   "browser_specific_settings": {
     "gecko": {

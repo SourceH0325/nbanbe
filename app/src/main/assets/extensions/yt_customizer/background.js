@@ -87,13 +87,19 @@ function sendToTargetTab(payload) {
   browser.tabs.query({ url: "*://*.youtube.com/*" }).then((tabs) => {
     if (!tabs || tabs.length === 0) return;
 
-    // Prefer tab matching targetUrl (e.g., watch tab) when multiple GeckoSessions exist
+    // Prefer exact targetUrl match first, then any watch/shorts tab when multiple GeckoSessions exist
     if (targetUrl) {
-      const matched = tabs.find((t) => t.url === targetUrl || (t.url && t.url.includes("/watch")));
-      if (matched && typeof matched.id === "number") {
-        browser.tabs.sendMessage(matched.id, payload).catch(() => {});
+      const exact = tabs.find((t) => t.url === targetUrl);
+      if (exact && typeof exact.id === "number") {
+        browser.tabs.sendMessage(exact.id, payload).catch(() => {});
         return;
       }
+    }
+
+    const videoTab = tabs.find((t) => t.url && (t.url.includes("/watch") || t.url.includes("/shorts/")));
+    if (videoTab && typeof videoTab.id === "number") {
+      browser.tabs.sendMessage(videoTab.id, payload).catch(() => {});
+      return;
     }
 
     const activeTab = tabs.find((t) => t.active) || tabs[0];
@@ -132,10 +138,17 @@ function connectNative() {
         sendToTargetTab(message);
       }
     } else if (message.type === "MEDIA_COMMAND") {
-      // Deliver play/pause/seek/next/prev reliably to any YouTube watch/shorts tab
+      // Deliver play/pause/seek/next/prev to the exact target tab first, or watch/shorts tabs as fallback
       browser.tabs.query({ url: "*://*.youtube.com/*" }).then((tabs) => {
-        const videoTabs = (tabs || []).filter((t) => t.url && (t.url.includes("/watch") || t.url.includes("/shorts/")));
-        const targets = videoTabs.length > 0 ? videoTabs : (tabs || []);
+        const list = tabs || [];
+        const targetUrl = message.targetUrl || null;
+        const exact = targetUrl ? list.find((t) => t.url === targetUrl) : null;
+        if (exact && typeof exact.id === "number") {
+          browser.tabs.sendMessage(exact.id, message).catch(() => {});
+          return;
+        }
+        const videoTabs = list.filter((t) => t.url && (t.url.includes("/watch") || t.url.includes("/shorts/")));
+        const targets = videoTabs.length > 0 ? videoTabs : list;
         for (const tab of targets) {
           if (typeof tab.id === "number") {
             browser.tabs.sendMessage(tab.id, message).catch(() => {});

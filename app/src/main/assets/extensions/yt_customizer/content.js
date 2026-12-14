@@ -42,21 +42,36 @@
   // ---------------------------------------------------------------------------
   const AD_PRUNE_KEYS = ["adPlacements", "playerAds", "adSlots", "adBreakHeartbeatParams", "adBreakParams"];
   const channelIdByVideoId = Object.create(null);
+  const adPrunedVideoIds = new Set();
+  let lastAdPrunedAt = 0;
 
-  function pruneAdKeysRecursive(node, prunedSet, depth) {
+  function markAdPrunedForVideo(videoId) {
+    lastAdPrunedAt = performance.now();
+    if (videoId && typeof videoId === "string") {
+      if (adPrunedVideoIds.size > 60) {
+        adPrunedVideoIds.clear();
+      }
+      adPrunedVideoIds.add(videoId);
+    }
+  }
+
+  function pruneAdKeysRecursive(node, prunedSet, depth, meta) {
     if (!node || typeof node !== "object" || depth > 3) return;
     const target = node.wrappedJSObject || node;
     if (Array.isArray(target)) {
       const len = Math.min(target.length, 16);
       for (let i = 0; i < len; i++) {
-        pruneAdKeysRecursive(target[i], prunedSet, depth + 1);
+        pruneAdKeysRecursive(target[i], prunedSet, depth + 1, meta);
       }
       return;
     }
     try {
       const vd = target.videoDetails;
-      if (vd && typeof vd.videoId === "string" && typeof vd.channelId === "string" && vd.channelId) {
-        channelIdByVideoId[vd.videoId] = vd.channelId;
+      if (vd && typeof vd.videoId === "string" && vd.videoId) {
+        if (meta && !meta.videoId) meta.videoId = vd.videoId;
+        if (typeof vd.channelId === "string" && vd.channelId) {
+          channelIdByVideoId[vd.videoId] = vd.channelId;
+        }
       }
     } catch (_) {}
     for (let i = 0; i < AD_PRUNE_KEYS.length; i++) {
@@ -69,10 +84,10 @@
       }
     }
     if (target.playerResponse && typeof target.playerResponse === "object") {
-      pruneAdKeysRecursive(target.playerResponse, prunedSet, depth + 1);
+      pruneAdKeysRecursive(target.playerResponse, prunedSet, depth + 1, meta);
     }
     if (target.response && typeof target.response === "object") {
-      pruneAdKeysRecursive(target.response, prunedSet, depth + 1);
+      pruneAdKeysRecursive(target.response, prunedSet, depth + 1, meta);
     }
   }
 
@@ -80,8 +95,10 @@
     if (!obj || typeof obj !== "object") return;
     try {
       const prunedSet = new Set();
-      pruneAdKeysRecursive(obj, prunedSet, 0);
+      const meta = { videoId: "" };
+      pruneAdKeysRecursive(obj, prunedSet, 0, meta);
       if (prunedSet.size > 0) {
+        markAdPrunedForVideo(meta.videoId || extractVideoId() || "");
         sendDebugEvent(
           "STAGE",
           "AD_PRUNE",
@@ -849,6 +866,8 @@
     return best;
   }
 
+  let adMutedForSkip = false;
+
   function skipResidualAdIfAny() {
     try {
       const playerEl = document.getElementById("movie_player") || document.querySelector(".html5-video-player");
@@ -856,7 +875,17 @@
       const isAd =
         playerEl.classList.contains("ad-showing") ||
         playerEl.classList.contains("ad-interrupting");
-      if (!isAd) return;
+      if (!isAd) {
+        if (adMutedForSkip) {
+          const video = getActiveVideo();
+          if (video) {
+            video.muted = false;
+          }
+          adMutedForSkip = false;
+        }
+        return;
+      }
+      markAdPrunedForVideo(extractVideoId() || "");
       sendDebugEvent("WARN", "AD", "광고 슬롯 감지 → 즉시 스킵 시도", "ad_skip", false);
 
       const skipBtn = document.querySelector(
@@ -867,7 +896,10 @@
       }
       const video = getActiveVideo();
       if (video && isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.1) {
-        video.muted = true;
+        if (!video.muted) {
+          video.muted = true;
+          adMutedForSkip = true;
+        }
         video.currentTime = video.duration;
       }
     } catch (_) {}
@@ -1064,6 +1096,121 @@
   let delayedStartHandled = false;
   let userSeekedCurrentVideo = false;
 
+  // ---------------------------------------------------------------------------
+  // 5g. Ad-Block Delay / Loading Wait Indicator Badge (Option A)
+  //     Shows a subtle pill badge on the player when /watch takes >= 1.5s to start
+  //     so the user immediately knows ad-block backoff vs. normal buffering.
+  // ---------------------------------------------------------------------------
+  let adWaitVideoId = "";
+  let adWaitStartAt = 0;
+  let adWaitTimer = null;
+  let adWaitResolved = false;
+
+  function ensureAdWaitBadgeElement() {
+    let badge = document.getElementById("ytb-ad-wait-badge");
+    const playerHost = document.getElementById("player-container-id");
+    const targetParent = playerHost || document.body || document.documentElement;
+    if (!targetParent) return null;
+    if (!badge) {
+      badge = document.createElement("div");
+      badge.id = "ytb-ad-wait-badge";
+      badge.setAttribute("role", "status");
+      badge.setAttribute("aria-live", "polite");
+      badge.setAttribute("data-ytb-visible", "false");
+    }
+    if (badge.parentElement !== targetParent) {
+      targetParent.appendChild(badge);
+    }
+    badge.setAttribute("data-ytb-host", playerHost ? "player" : "body");
+    return badge;
+  }
+
+  function hideAdWaitBadge() {
+    try {
+      const badge = document.getElementById("ytb-ad-wait-badge");
+      if (badge) {
+        badge.setAttribute("data-ytb-visible", "false");
+      }
+    } catch (_) {}
+  }
+
+  function stopAdDelayMonitor() {
+    adWaitResolved = true;
+    if (adWaitTimer) {
+      clearInterval(adWaitTimer);
+      adWaitTimer = null;
+    }
+    hideAdWaitBadge();
+  }
+
+  function isAdPrunedForVideo(vid) {
+    if (vid && adPrunedVideoIds.has(vid)) return true;
+    if (lastAdPrunedAt > 0 && Math.abs(adWaitStartAt - lastAdPrunedAt) < 4500) return true;
+    return false;
+  }
+
+  function updateAdWaitBadge() {
+    if (adWaitResolved || videoOnlyMode || location.pathname !== "/watch") {
+      stopAdDelayMonitor();
+      return;
+    }
+    const curVid = extractVideoId() || "";
+    if (!curVid || (adWaitVideoId && curVid !== adWaitVideoId)) {
+      stopAdDelayMonitor();
+      return;
+    }
+    const video = getActiveVideo();
+    if (video && !video.paused && !video.ended && video.readyState >= 3 && video.currentTime > 0.05) {
+      stopAdDelayMonitor();
+      return;
+    }
+    const elapsedSec = (performance.now() - adWaitStartAt) / 1000;
+    if (elapsedSec > 35) {
+      // Safety cap (e.g. autoplay blocked or user never started playback)
+      stopAdDelayMonitor();
+      return;
+    }
+    if (elapsedSec < 1.5) {
+      return;
+    }
+    const badge = ensureAdWaitBadgeElement();
+    if (!badge) return;
+    const displaySec = Math.max(1, Math.floor(elapsedSec));
+    const isAdWait = isAdPrunedForVideo(curVid);
+    badge.setAttribute("data-ytb-wait-kind", isAdWait ? "ad" : "load");
+    badge.textContent = isAdWait
+      ? "🛡️ 광고 차단 대기 중... (" + displaySec + "초)"
+      : "⏳ 영상 불러오는 중... (" + displaySec + "초)";
+    badge.setAttribute("data-ytb-visible", "true");
+  }
+
+  function startAdDelayMonitor(vid) {
+    if (location.pathname !== "/watch" || !vid) {
+      stopAdDelayMonitor();
+      return;
+    }
+    const existingVideo = getActiveVideo();
+    if (
+      existingVideo &&
+      !existingVideo.paused &&
+      !existingVideo.ended &&
+      existingVideo.readyState >= 3 &&
+      existingVideo.currentTime > 0.05 &&
+      adWaitVideoId === vid
+    ) {
+      stopAdDelayMonitor();
+      return;
+    }
+    if (adWaitVideoId === vid && adWaitTimer && !adWaitResolved) {
+      return;
+    }
+    stopAdDelayMonitor();
+    adWaitVideoId = vid;
+    adWaitStartAt = performance.now();
+    adWaitResolved = false;
+    adWaitTimer = setInterval(updateAdWaitBadge, 250);
+  }
+
   function hasExplicitStartTimeInUrl() {
     try {
       const params = new URLSearchParams(location.search);
@@ -1137,6 +1284,7 @@
     debugTracedVideoId = vid;
     debugVideoPlaybackCountForTrace = 0;
     resetDelayedStartTracker(vid);
+    startAdDelayMonitor(vid);
     sendDebugEvent(
       "STAGE",
       "LOAD",
@@ -1434,6 +1582,7 @@
       });
       video.addEventListener("playing", () => {
         explicitlyPausedInVideoOnly = false;
+        stopAdDelayMonitor();
         fixDelayedStartOffsetIfNeeded(video);
         triggerQuality();
         reportVideoState(video);
@@ -1449,6 +1598,7 @@
         sendDebugEvent("WARN", "BUF", "네트워크 정체 (stalled)", "", false);
       });
       video.addEventListener("error", () => {
+        stopAdDelayMonitor();
         const err = video.error;
         const msg = err ? ("code=" + err.code + " " + (err.message || "")) : "unknown media error";
         sendDebugEvent("ERROR", "VIDEO_ERR", "미디어 오류: " + msg, "", false);
@@ -1761,6 +1911,8 @@
     if (location.pathname === "/watch" || location.pathname.startsWith("/shorts/")) {
       startVideoLoadTrace("spa_nav");
       fetchSponsorSegmentsForCurrentVideo();
+    } else {
+      stopAdDelayMonitor();
     }
     applyRootAttributes();
     injectTopbarSettingsButton();
@@ -1875,6 +2027,10 @@
     injectTopbarSettingsButton();
     tryOpenHomeSearchIfRequested(0);
     fetchSponsorSegmentsForCurrentVideo();
+    if (location.pathname === "/watch") {
+      const initVid = extractVideoId() || "";
+      if (initVid) startVideoLoadTrace("initial");
+    }
   }, { once: true });
   document.addEventListener("focusin", updateSearchOverlayState, true);
   document.addEventListener("focusout", () => setTimeout(updateSearchOverlayState, 120), true);
