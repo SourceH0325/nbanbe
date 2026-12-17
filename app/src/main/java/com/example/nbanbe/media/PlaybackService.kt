@@ -30,8 +30,10 @@ import com.example.nbanbe.engine.GeckoEngineManager
 import com.example.nbanbe.engine.MediaPlaybackState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,6 +57,13 @@ class PlaybackService : Service() {
         private const val CUSTOM_ACTION_REWIND_10 = "com.example.nbanbe.custom.REWIND_10"
         private const val CUSTOM_ACTION_FORWARD_30 = "com.example.nbanbe.custom.FORWARD_30"
 
+        private val sharedHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .build()
+        }
+
         fun startOrUpdate(context: Context) {
             val intent = Intent(context, PlaybackService::class.java)
             runCatching {
@@ -68,10 +77,7 @@ class PlaybackService : Service() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private var pendingStopJob: Job? = null
 
     private lateinit var engineManager: GeckoEngineManager
     private lateinit var mediaSession: MediaSessionCompat
@@ -106,8 +112,21 @@ class PlaybackService : Service() {
                 }
                 updateMediaSessionAndNotification(state)
                 if (!state.isActive && !state.isPlaying) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    // Debounce stopSelf so brief onDeactivated -> onActivated gaps during
+                    // background auto-next track transitions don't kill the foreground service.
+                    if (pendingStopJob == null || pendingStopJob?.isActive != true) {
+                        pendingStopJob = serviceScope.launch {
+                            delay(2500L)
+                            val latest = engineManager.mediaState.value
+                            if (!latest.isActive && !latest.isPlaying) {
+                                stopForeground(STOP_FOREGROUND_REMOVE)
+                                stopSelf()
+                            }
+                        }
+                    }
+                } else {
+                    pendingStopJob?.cancel()
+                    pendingStopJob = null
                 }
             }
         }
@@ -229,7 +248,7 @@ class PlaybackService : Service() {
         for (url in urls) {
             try {
                 val request = Request.Builder().url(url).build()
-                val bmp = httpClient.newCall(request).execute().use { response ->
+                val bmp = sharedHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         null
                     } else {

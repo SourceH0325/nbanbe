@@ -31,6 +31,7 @@ import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -86,6 +87,48 @@ data class DebugMonitorState(
     val logs: List<DebugLogEntry> = emptyList()
 )
 
+data class WebChoiceOption(
+    val id: String,
+    val label: String,
+    val selected: Boolean,
+    val disabled: Boolean,
+    val isGroupHeader: Boolean = false,
+    val isSeparator: Boolean = false,
+    val indent: Boolean = false
+)
+
+sealed class WebPromptRequest {
+    data class Choice(
+        val title: String,
+        val message: String,
+        val isMultiple: Boolean,
+        val items: List<WebChoiceOption>,
+        val onConfirmIds: (List<String>) -> Unit,
+        val onDismiss: () -> Unit
+    ) : WebPromptRequest()
+
+    data class Alert(
+        val title: String,
+        val message: String,
+        val onDismiss: () -> Unit
+    ) : WebPromptRequest()
+
+    data class Confirm(
+        val title: String,
+        val message: String,
+        val onConfirm: (Boolean) -> Unit,
+        val onDismiss: () -> Unit
+    ) : WebPromptRequest()
+
+    data class TextInput(
+        val title: String,
+        val message: String,
+        val defaultValue: String,
+        val onConfirm: (String) -> Unit,
+        val onDismiss: () -> Unit
+    ) : WebPromptRequest()
+}
+
 class GeckoEngineManager(
     private val context: Context,
     private val settingsRepository: SettingsRepository,
@@ -94,8 +137,6 @@ class GeckoEngineManager(
     companion object {
         private const val TAG = "GeckoEngineManager"
         const val DEFAULT_YOUTUBE_URL = "https://m.youtube.com"
-        private const val CHROME_MOBILE_UA =
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         private const val CUSTOMIZER_ID = "yt_customizer@nbanbe.example.com"
         private const val CUSTOMIZER_URI = "resource://android/assets/extensions/yt_customizer/"
         private const val CUSTOMIZER_NATIVE_APP = "yt_customizer"
@@ -117,11 +158,15 @@ class GeckoEngineManager(
     private var mainSession: GeckoSession? = null
     private var miniPlayerSession: GeckoSession? = null
     private var miniWatchUrl: String? = null
+    private var miniCanGoBack: Boolean = false
+    private var miniCanGoForward: Boolean = false
     private var lastNonWatchUrl: String = DEFAULT_YOUTUBE_URL
     private var popupSession: GeckoSession? = null
     private var activeGeckoMediaSession: MediaSession? = null
     private var customizerPort: WebExtension.Port? = null
     private var isInitialized = false
+    private var lastCrashRecoveryAtMs: Long = 0L
+    private var consecutiveCrashRecoveries: Int = 0
     @Volatile
     private var lastPlayingAtMs: Long = 0L
     @Volatile
@@ -131,6 +176,7 @@ class GeckoEngineManager(
 
     var onShareRequested: ((title: String, url: String) -> Unit)? = null
     var onOpenSettingsRequested: (() -> Unit)? = null
+    var onExternalUrlRequested: ((url: String) -> Unit)? = null
 
     private val _activeSession = MutableStateFlow<GeckoSession?>(null)
     val activeSession: StateFlow<GeckoSession?> = _activeSession.asStateFlow()
@@ -160,6 +206,10 @@ class GeckoEngineManager(
     private val _sleepTimerRemainingSeconds = MutableStateFlow<Long?>(null)
     val sleepTimerRemainingSeconds: StateFlow<Long?> = _sleepTimerRemainingSeconds.asStateFlow()
     private var sleepTimerJob: Job? = null
+
+    private val _activePrompt = MutableStateFlow<WebPromptRequest?>(null)
+    val activePrompt: StateFlow<WebPromptRequest?> = _activePrompt.asStateFlow()
+    private var activePromptDismissAction: (() -> Unit)? = null
 
     fun setSleepTimerMinutes(minutes: Int) {
         sleepTimerJob?.cancel()
@@ -329,6 +379,7 @@ class GeckoEngineManager(
 
     fun closePopupSession() {
         val popup = popupSession ?: return
+        dismissActivePrompt()
         popupSession = null
         popup.close()
         _activeSession.value = mainSession
@@ -363,7 +414,10 @@ class GeckoEngineManager(
             }
 
             val playingSession = mainSession ?: return@runOnMain
+            dismissActivePrompt()
             val watchUrl = _navigationState.value.currentUrl
+            miniCanGoBack = _navigationState.value.canGoBack
+            miniCanGoForward = _navigationState.value.canGoForward
             val recentlyPlaying = (SystemClock.elapsedRealtime() - lastPlayingAtMs) < 2500L
             val wasPlaying = forceResume ?: (_mediaState.value.isPlaying || recentlyPlaying)
 
@@ -439,12 +493,17 @@ class GeckoEngineManager(
     private fun expandMiniPlayerInternal(keepVideoOnly: Boolean) {
         runOnMain {
             val mini = miniPlayerSession ?: return@runOnMain
+            dismissActivePrompt()
             val oldBrowse = mainSession
             val watchUrl = miniWatchUrl
+            val restoredCanGoBack = miniCanGoBack
+            val restoredCanGoForward = miniCanGoForward
             val wasPlaying = _mediaState.value.isPlaying || wasRecentlyPlaying(2500L)
 
             miniPlayerSession = null
             miniWatchUrl = null
+            miniCanGoBack = false
+            miniCanGoForward = false
             _miniSession.value = null
 
             mainSession = mini
@@ -454,7 +513,9 @@ class GeckoEngineManager(
             _navigationState.update {
                 it.copy(
                     currentUrl = watchUrl ?: it.currentUrl,
-                    pageTitle = _mediaState.value.title.ifBlank { "YouTube" }
+                    pageTitle = _mediaState.value.title.ifBlank { "YouTube" },
+                    canGoBack = restoredCanGoBack,
+                    canGoForward = restoredCanGoForward
                 )
             }
 
@@ -476,8 +537,11 @@ class GeckoEngineManager(
     fun closeMiniPlayer() {
         runOnMain {
             val mini = miniPlayerSession ?: return@runOnMain
+            dismissActivePrompt()
             miniPlayerSession = null
             miniWatchUrl = null
+            miniCanGoBack = false
+            miniCanGoForward = false
             _miniSession.value = null
             activeGeckoMediaSession = null
             mini.close()
@@ -899,6 +963,7 @@ class GeckoEngineManager(
             put("preferredQuality", settings.preferredQuality.jsKey)
             put("preferredShortsQuality", settings.preferredShortsQuality.jsKey)
             put("sponsorBlockEnabled", settings.sponsorBlockEnabled)
+            put("showEndScreenCards", settings.showEndScreenCards)
             put("backgroundPlayEnabled", settings.backgroundPlayEnabled)
             put("showAdVideos", settings.showAdVideos)
             put("showAdWaitBadge", settings.showAdWaitBadge)
@@ -1042,14 +1107,15 @@ class GeckoEngineManager(
             .suspendMediaWhenInactive(false)
             .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
             .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
-        if (!isPopup) {
-            // Use Chrome Android Mobile UA on YouTube to avoid YouTube's Firefox/GeckoView 5s delay
-            // while keeping native UA on Google OAuth sign-in popups.
-            sessionSettingsBuilder.userAgentOverride(CHROME_MOBILE_UA)
-        }
+        // Always keep native GeckoView mobile UA (do NOT spoof Chrome UA):
+        // Spoofing Chrome UA on Gecko breaks YouTube's BotGuard/PO-token attestation
+        // (/api/jnn/v1/GenerateIT), causing /api/timedtext captions to return 0 bytes
+        // and Blink-only mobile web components (e.g. channel Posts tab) to render blank.
         val sessionSettings = sessionSettingsBuilder.build()
 
         val session = GeckoSession(sessionSettings)
+
+        session.promptDelegate = createPromptDelegate()
 
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
@@ -1132,15 +1198,10 @@ class GeckoEngineManager(
             ): GeckoResult<AllowOrDeny> {
                 val uri = request.uri
                 if (!uri.startsWith("http://") && !uri.startsWith("https://") && !uri.startsWith("about:")) {
+                    if (uri.startsWith("mailto:") || uri.startsWith("tel:")) {
+                        runOnMain { onExternalUrlRequested?.invoke(uri) }
+                    }
                     return GeckoResult.fromValue(AllowOrDeny.DENY)
-                }
-
-                // Dynamically switch UA: native UA on Google sign-in pages, Chrome Mobile UA on YouTube
-                if (!isPopup) {
-                    val isGoogleAuth = uri.contains("accounts.google.com") ||
-                        uri.contains("google.com/signin") ||
-                        uri.contains("accounts.youtube.com")
-                    session.settings.userAgentOverride = if (isGoogleAuth) null else CHROME_MOBILE_UA
                 }
 
                 // Intercept forward full-page navigations to Search Results or Channel pages while watching a video
@@ -1192,6 +1253,13 @@ class GeckoEngineManager(
                     _activeSession.value = newPopup
                     _navigationState.update { it.copy(hasPopupSession = true) }
                     return GeckoResult.fromValue(newPopup)
+                }
+
+                if (!isYouTubeOrGoogleUrl(uri) &&
+                    (uri.startsWith("http://") || uri.startsWith("https://"))
+                ) {
+                    runOnMain { onExternalUrlRequested?.invoke(uri) }
+                    return GeckoResult.fromValue(null)
                 }
 
                 mainSession?.loadUri(uri)
@@ -1281,6 +1349,14 @@ class GeckoEngineManager(
                     closePopupSession()
                 }
             }
+
+            override fun onCrash(session: GeckoSession) {
+                handleSessionTerminated(session, reason = "onCrash")
+            }
+
+            override fun onKill(session: GeckoSession) {
+                handleSessionTerminated(session, reason = "onKill")
+            }
         }
 
         if (!isPopup) {
@@ -1353,6 +1429,260 @@ class GeckoEngineManager(
 
         return session
     }
+
+    fun dismissActivePrompt() {
+        runOnMain {
+            activePromptDismissAction?.invoke()
+            activePromptDismissAction = null
+            _activePrompt.value = null
+        }
+    }
+
+    private fun handleSessionTerminated(session: GeckoSession, reason: String) {
+        runOnMain {
+            Log.w(TAG, "GeckoSession terminated ($reason)")
+            appendDebugLog(DebugLogLevel.ERROR, "GECKO", "콘텐츠 프로세스 종료 감지 ($reason) → 복구 시도")
+            if (session === popupSession) {
+                closePopupSession()
+                return@runOnMain
+            }
+            if (session === miniPlayerSession) {
+                closeMiniPlayer()
+                return@runOnMain
+            }
+            if (session === mainSession) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastCrashRecoveryAtMs > 10_000L) {
+                    consecutiveCrashRecoveries = 0
+                }
+                if (consecutiveCrashRecoveries >= 2) {
+                    Log.e(TAG, "Skipping repeated crash recovery loop")
+                    return@runOnMain
+                }
+                lastCrashRecoveryAtMs = now
+                consecutiveCrashRecoveries++
+                dismissActivePrompt()
+                val restoreUrl = _navigationState.value.currentUrl.ifBlank { DEFAULT_YOUTUBE_URL }
+                runCatching {
+                    if (!session.isOpen) {
+                        session.open(runtime)
+                    }
+                    session.setActive(true)
+                    session.loadUri(restoreUrl)
+                }.onFailure { err ->
+                    Log.e(TAG, "Failed to recover crashed mainSession", err)
+                }
+            }
+        }
+    }
+
+    private fun isYouTubeOrGoogleUrl(url: String): Boolean = runCatching {
+        val host = Uri.parse(url).host?.lowercase() ?: return@runCatching false
+        host == "youtube.com" ||
+            host.endsWith(".youtube.com") ||
+            host == "youtu.be" ||
+            host == "google.com" ||
+            host.endsWith(".google.com")
+    }.getOrDefault(false)
+
+    private fun showWebPrompt(request: WebPromptRequest, dismissAction: () -> Unit) {
+        runOnMain {
+            activePromptDismissAction?.invoke()
+            activePromptDismissAction = dismissAction
+            _activePrompt.value = request
+        }
+    }
+
+    private fun clearWebPrompt(request: WebPromptRequest) {
+        runOnMain {
+            if (_activePrompt.value === request) {
+                activePromptDismissAction = null
+                _activePrompt.value = null
+            }
+        }
+    }
+
+    private fun flattenChoiceItems(
+        choices: Array<GeckoSession.PromptDelegate.ChoicePrompt.Choice>?,
+        indent: Boolean = false
+    ): List<WebChoiceOption> {
+        if (choices.isNullOrEmpty()) return emptyList()
+        val out = ArrayList<WebChoiceOption>(choices.size)
+        for (choice in choices) {
+            if (choice.separator) {
+                out.add(
+                    WebChoiceOption(
+                        id = choice.id,
+                        label = "",
+                        selected = false,
+                        disabled = true,
+                        isSeparator = true
+                    )
+                )
+                continue
+            }
+            val subItems = choice.items
+            if (!subItems.isNullOrEmpty()) {
+                if (choice.label.isNotBlank()) {
+                    out.add(
+                        WebChoiceOption(
+                            id = choice.id,
+                            label = choice.label,
+                            selected = false,
+                            disabled = true,
+                            isGroupHeader = true
+                        )
+                    )
+                }
+                out.addAll(flattenChoiceItems(subItems, indent = true))
+            } else {
+                out.add(
+                    WebChoiceOption(
+                        id = choice.id,
+                        label = choice.label,
+                        selected = choice.selected,
+                        disabled = choice.disabled,
+                        indent = indent
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    private fun createPromptDelegate(): GeckoSession.PromptDelegate =
+        object : GeckoSession.PromptDelegate {
+            override fun onChoicePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ChoicePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val completed = AtomicBoolean(false)
+                val items = flattenChoiceItems(prompt.choices)
+                val isMultiple = prompt.type == GeckoSession.PromptDelegate.ChoicePrompt.Type.MULTIPLE
+                lateinit var request: WebPromptRequest.Choice
+
+                fun finishDismiss() {
+                    if (completed.compareAndSet(false, true)) {
+                        clearWebPrompt(request)
+                        result.complete(prompt.dismiss())
+                    }
+                }
+
+                request = WebPromptRequest.Choice(
+                    title = prompt.title.orEmpty(),
+                    message = prompt.message.orEmpty(),
+                    isMultiple = isMultiple,
+                    items = items,
+                    onConfirmIds = { selectedIds ->
+                        if (completed.compareAndSet(false, true)) {
+                            clearWebPrompt(request)
+                            val response = if (isMultiple) {
+                                prompt.confirm(selectedIds.toTypedArray())
+                            } else {
+                                val firstId = selectedIds.firstOrNull()
+                                if (firstId != null) prompt.confirm(firstId) else prompt.dismiss()
+                            }
+                            result.complete(response)
+                        }
+                    },
+                    onDismiss = { finishDismiss() }
+                )
+
+                showWebPrompt(request, ::finishDismiss)
+                return result
+            }
+
+            override fun onAlertPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val completed = AtomicBoolean(false)
+                lateinit var request: WebPromptRequest.Alert
+
+                fun finishDismiss() {
+                    if (completed.compareAndSet(false, true)) {
+                        clearWebPrompt(request)
+                        result.complete(prompt.dismiss())
+                    }
+                }
+
+                request = WebPromptRequest.Alert(
+                    title = prompt.title.orEmpty(),
+                    message = prompt.message.orEmpty(),
+                    onDismiss = { finishDismiss() }
+                )
+                showWebPrompt(request, ::finishDismiss)
+                return result
+            }
+
+            override fun onButtonPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val completed = AtomicBoolean(false)
+                lateinit var request: WebPromptRequest.Confirm
+
+                fun finishDismiss() {
+                    if (completed.compareAndSet(false, true)) {
+                        clearWebPrompt(request)
+                        result.complete(prompt.dismiss())
+                    }
+                }
+
+                request = WebPromptRequest.Confirm(
+                    title = prompt.title.orEmpty(),
+                    message = prompt.message.orEmpty(),
+                    onConfirm = { positive ->
+                        if (completed.compareAndSet(false, true)) {
+                            clearWebPrompt(request)
+                            val btnType = if (positive) {
+                                GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE
+                            } else {
+                                GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE
+                            }
+                            result.complete(prompt.confirm(btnType))
+                        }
+                    },
+                    onDismiss = { finishDismiss() }
+                )
+                showWebPrompt(request, ::finishDismiss)
+                return result
+            }
+
+            override fun onTextPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val completed = AtomicBoolean(false)
+                lateinit var request: WebPromptRequest.TextInput
+
+                fun finishDismiss() {
+                    if (completed.compareAndSet(false, true)) {
+                        clearWebPrompt(request)
+                        result.complete(prompt.dismiss())
+                    }
+                }
+
+                request = WebPromptRequest.TextInput(
+                    title = prompt.title.orEmpty(),
+                    message = prompt.message.orEmpty(),
+                    defaultValue = prompt.defaultValue.orEmpty(),
+                    onConfirm = { text ->
+                        if (completed.compareAndSet(false, true)) {
+                            clearWebPrompt(request)
+                            result.complete(prompt.confirm(text))
+                        }
+                    },
+                    onDismiss = { finishDismiss() }
+                )
+                showWebPrompt(request, ::finishDismiss)
+                return result
+            }
+        }
 
     private fun isChannelUrl(url: String): Boolean = runCatching {
         val parsed = Uri.parse(url)

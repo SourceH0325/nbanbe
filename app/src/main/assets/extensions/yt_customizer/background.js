@@ -21,15 +21,245 @@ let currentSettings = {
   preferredQuality: "auto",
   preferredShortsQuality: "auto",
   sponsorBlockEnabled: true,
+  showEndScreenCards: true,
   backgroundPlayEnabled: true,
   showAdVideos: false,
   showAdWaitBadge: true
 };
 
 const sponsorCache = new Map();
+const endscreenCache = new Map();
 const SPONSOR_CATEGORIES = encodeURIComponent(
   JSON.stringify(["sponsor", "selfpromo", "interaction", "intro", "outro"])
 );
+
+function extractJsonObjectAt(source, startIndex) {
+  if (!source || startIndex < 0 || source[startIndex] !== "{") return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = startIndex; i < source.length; i++) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        return source.slice(startIndex, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
+function readYouTubeText(obj) {
+  if (!obj || typeof obj !== "object") return "";
+  if (typeof obj.simpleText === "string") return obj.simpleText;
+  if (Array.isArray(obj.runs)) {
+    return obj.runs.map((r) => (r && typeof r.text === "string" ? r.text : "")).join("");
+  }
+  return "";
+}
+
+function resolveEndScreenUrl(endpoint) {
+  if (!endpoint || typeof endpoint !== "object") return "";
+  if (endpoint.watchEndpoint && endpoint.watchEndpoint.videoId) {
+    let url = "/watch?v=" + encodeURIComponent(endpoint.watchEndpoint.videoId);
+    if (endpoint.watchEndpoint.playlistId) {
+      url += "&list=" + encodeURIComponent(endpoint.watchEndpoint.playlistId);
+    }
+    return url;
+  }
+  const webUrl =
+    endpoint.commandMetadata &&
+    endpoint.commandMetadata.webCommandMetadata &&
+    endpoint.commandMetadata.webCommandMetadata.url;
+  if (typeof webUrl === "string" && webUrl) {
+    return webUrl;
+  }
+  if (endpoint.browseEndpoint) {
+    if (typeof endpoint.browseEndpoint.canonicalBaseUrl === "string" && endpoint.browseEndpoint.canonicalBaseUrl) {
+      return endpoint.browseEndpoint.canonicalBaseUrl;
+    }
+    if (typeof endpoint.browseEndpoint.browseId === "string" && endpoint.browseEndpoint.browseId) {
+      return "/channel/" + encodeURIComponent(endpoint.browseEndpoint.browseId);
+    }
+  }
+  if (endpoint.urlEndpoint && typeof endpoint.urlEndpoint.url === "string") {
+    return endpoint.urlEndpoint.url;
+  }
+  return "";
+}
+
+function pickBestThumbnail(imageObj) {
+  const list = imageObj && Array.isArray(imageObj.thumbnails) ? imageObj.thumbnails : [];
+  if (list.length === 0) return "";
+  const preferred = list.find((t) => t && Number(t.width) >= 240 && typeof t.url === "string" && t.url);
+  if (preferred) return preferred.url;
+  const last = list[list.length - 1];
+  return last && typeof last.url === "string" ? last.url : "";
+}
+
+function parseInfoCardsFromHtml(html) {
+  const marker = '"cards":{"cardCollectionRenderer":';
+  const markerIdx = html.indexOf(marker);
+  if (markerIdx === -1) return [];
+  const objStart = markerIdx + '"cards":'.length;
+  const rawJson = extractJsonObjectAt(html, objStart);
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    const renderer = parsed && parsed.cardCollectionRenderer;
+    const rawCards = renderer && Array.isArray(renderer.cards) ? renderer.cards : [];
+    const cards = [];
+    for (let i = 0; i < rawCards.length; i++) {
+      const cr = rawCards[i] && rawCards[i].cardRenderer;
+      if (!cr) continue;
+      const teaserRenderer = cr.teaser && cr.teaser.simpleCardTeaserRenderer;
+      const teaserMsg = readYouTubeText(teaserRenderer && teaserRenderer.message);
+      const content = cr.content && typeof cr.content === "object" ? cr.content : null;
+      let item = null;
+      if (content) {
+        item =
+          content.videoInfoCardContentRenderer ||
+          content.playlistInfoCardContentRenderer ||
+          content.channelInfoCardContentRenderer ||
+          content.linkInfoCardContentRenderer ||
+          content.collaboratorInfoCardContentRenderer ||
+          null;
+        if (!item) {
+          const firstVal = Object.values(content).find((v) => v && typeof v === "object");
+          if (firstVal) item = firstVal;
+        }
+      }
+      const itemTitle = item
+        ? readYouTubeText(item.videoTitle || item.playlistTitle || item.channelName || item.title)
+        : "";
+      const label = teaserMsg || itemTitle;
+      const targetUrl =
+        resolveEndScreenUrl(item && (item.action || item.navigationEndpoint || item.endpoint || item.command)) ||
+        resolveEndScreenUrl(teaserRenderer && teaserRenderer.onTapCommand);
+      if (!label || !targetUrl) continue;
+
+      const ranges = Array.isArray(cr.cueRanges) ? cr.cueRanges : [];
+      for (let r = 0; r < ranges.length; r++) {
+        const range = ranges[r];
+        if (!range) continue;
+        const startSec = Number(range.startCardActiveMs) / 1000;
+        const teaserDur = Number(range.teaserDurationMs) / 1000;
+        const rawEndSec = Number(range.endCardActiveMs) / 1000;
+        if (!isFinite(startSec) || startSec < 0) continue;
+        const duration = isFinite(teaserDur) && teaserDur > 1 ? Math.min(teaserDur, 12) : 6;
+        const endSec =
+          isFinite(rawEndSec) && rawEndSec > startSec
+            ? Math.min(rawEndSec, startSec + duration)
+            : startSec + duration;
+        cards.push({
+          id: "card-" + i + "-" + r + "-" + Math.round(startSec),
+          startSec,
+          endSec,
+          label,
+          url: targetUrl
+        });
+      }
+    }
+    return cards;
+  } catch (_) {
+    return [];
+  }
+}
+
+async function fetchEndScreenElements(videoId) {
+  if (!videoId || typeof videoId !== "string") return { elements: [], cards: [] };
+  if (endscreenCache.has(videoId)) return endscreenCache.get(videoId);
+  try {
+    const url = "https://www.youtube.com/watch?v=" + encodeURIComponent(videoId) + "&app=desktop";
+    const resp = await fetch(url, {
+      method: "GET",
+      credentials: "omit",
+      cache: "no-store"
+    });
+    if (!resp.ok) {
+      const empty = { elements: [], cards: [] };
+      endscreenCache.set(videoId, empty);
+      return empty;
+    }
+    const html = await resp.text();
+    const cards = parseInfoCardsFromHtml(html);
+    const elements = [];
+    const marker = '"endscreen":{"endscreenRenderer":';
+    const markerIdx = html.indexOf(marker);
+    if (markerIdx !== -1) {
+      const objStart = markerIdx + '"endscreen":'.length;
+      const rawJson = extractJsonObjectAt(html, objStart);
+      if (rawJson) {
+        const parsed = JSON.parse(rawJson);
+        const renderer = parsed && parsed.endscreenRenderer;
+        const rawElements = renderer && Array.isArray(renderer.elements) ? renderer.elements : [];
+        for (let i = 0; i < rawElements.length; i++) {
+          const er = rawElements[i] && rawElements[i].endscreenElementRenderer;
+          if (!er) continue;
+          const style = String(er.style || "").toUpperCase();
+          const left = Number(er.left);
+          const top = Number(er.top);
+          const width = Number(er.width);
+          const aspectRatio = Number(er.aspectRatio) || (style === "CHANNEL" ? 1 : 16 / 9);
+          const startSec = Number(er.startMs) / 1000;
+          const endSec = Number(er.endMs) / 1000;
+          const targetUrl = resolveEndScreenUrl(er.endpoint);
+          const thumbnail = pickBestThumbnail(er.image);
+          const title = readYouTubeText(er.title);
+          if (
+            !isFinite(left) ||
+            !isFinite(top) ||
+            !isFinite(width) ||
+            width <= 0 ||
+            !isFinite(startSec) ||
+            !isFinite(endSec) ||
+            endSec <= startSec ||
+            !targetUrl
+          ) {
+            continue;
+          }
+          elements.push({
+            id: String(i) + "-" + style + "-" + Math.round(startSec),
+            style,
+            left,
+            top,
+            width,
+            aspectRatio,
+            startSec,
+            endSec,
+            title,
+            thumbnail,
+            url: targetUrl
+          });
+        }
+      }
+    }
+    const result = { elements, cards };
+    if (endscreenCache.size > 40) {
+      const firstKey = endscreenCache.keys().next().value;
+      endscreenCache.delete(firstKey);
+    }
+    endscreenCache.set(videoId, result);
+    return result;
+  } catch (_) {
+    return { elements: [], cards: [] };
+  }
+}
 
 async function fetchSponsorSegments(videoId) {
   if (!videoId || typeof videoId !== "string") return [];
@@ -182,6 +412,13 @@ browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     fetchSponsorSegments(message.videoId)
       .then((segments) => sendResponse({ segments }))
       .catch(() => sendResponse({ segments: [] }));
+    return true;
+  }
+
+  if (message.type === "FETCH_ENDSCREEN" && message.videoId) {
+    fetchEndScreenElements(message.videoId)
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ elements: [], cards: [] }));
     return true;
   }
 

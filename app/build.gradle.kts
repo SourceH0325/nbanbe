@@ -39,6 +39,12 @@ val hasReleaseSigning = releaseKeystoreFile?.exists() == true &&
     !keystoreProperties.getProperty("keyAlias").isNullOrBlank() &&
     !keystoreProperties.getProperty("keyPassword").isNullOrBlank()
 
+val requestedAbis: List<String> = (project.findProperty("abiFilter") as? String)
+    ?.split(",")
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+    .orEmpty()
+
 android {
     namespace = "com.example.nbanbe"
     compileSdk = 35
@@ -49,6 +55,12 @@ android {
         targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersionName
+
+        if (requestedAbis.isNotEmpty()) {
+            ndk {
+                abiFilters += requestedAbis
+            }
+        }
 
         buildConfigField("String", "DEBUG_VERSION", "\"${escapeBuildConfig(appDebugVersion)}\"")
         buildConfigField("String", "RELEASE_VERSION", "\"${escapeBuildConfig(appReleaseVersion)}\"")

@@ -42,6 +42,7 @@ import com.example.nbanbe.engine.GeckoEngineManager
 import com.example.nbanbe.media.PlaybackService
 import com.example.nbanbe.ui.BrowserScreen
 import com.example.nbanbe.ui.SettingsScreen
+import com.example.nbanbe.ui.WebPromptDialog
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -103,6 +104,11 @@ class MainActivity : ComponentActivity() {
         engineManager.onOpenSettingsRequested = {
             showSettingsState = true
         }
+        engineManager.onExternalUrlRequested = { url ->
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        }
 
         observePlaybackServiceSync()
         registerBackNavigation()
@@ -118,6 +124,7 @@ class MainActivity : ComponentActivity() {
                 val settings by settingsRepository.settingsFlow.collectAsState(initial = BrowserSettings())
                 val isUpdatingExtension by engineManager.isUpdatingExtension.collectAsState()
                 val sleepTimerRemainingSeconds by engineManager.sleepTimerRemainingSeconds.collectAsState()
+                val activePrompt by engineManager.activePrompt.collectAsState()
 
                 LaunchedEffect(settings.refreshRateMode) {
                     applyRefreshRateMode(settings.refreshRateMode)
@@ -233,6 +240,9 @@ class MainActivity : ComponentActivity() {
                             onSponsorBlockChanged = { enabled ->
                                 lifecycleScope.launch { settingsRepository.setSponsorBlockEnabled(enabled) }
                             },
+                            onShowEndScreenCardsChanged = { enabled ->
+                                lifecycleScope.launch { settingsRepository.setShowEndScreenCards(enabled) }
+                            },
                             onSleepTimerMinutesSelected = { minutes ->
                                 engineManager.setSleepTimerMinutes(minutes)
                             },
@@ -254,6 +264,11 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         )
+                    }
+
+                    val prompt = activePrompt
+                    if (prompt != null && !isInPipModeState) {
+                        WebPromptDialog(prompt = prompt)
                     }
                 }
             }
@@ -591,6 +606,7 @@ class MainActivity : ComponentActivity() {
         stopPortraitAutoExitSensor()
         engineManager.onShareRequested = null
         engineManager.onOpenSettingsRequested = null
+        engineManager.onExternalUrlRequested = null
         super.onDestroy()
     }
 

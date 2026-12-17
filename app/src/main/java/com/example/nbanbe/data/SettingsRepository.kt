@@ -69,6 +69,7 @@ data class BrowserSettings(
     val preferredQuality: VideoQuality = VideoQuality.AUTO,
     val preferredShortsQuality: VideoQuality = VideoQuality.AUTO,
     val sponsorBlockEnabled: Boolean = true,
+    val showEndScreenCards: Boolean = true,
     val backgroundPlayEnabled: Boolean = true,
     val autoPipEnabled: Boolean = true,
 
@@ -105,6 +106,7 @@ class SettingsRepository(private val context: Context) {
         val PREFERRED_QUALITY = stringPreferencesKey("preferred_quality")
         val PREFERRED_SHORTS_QUALITY = stringPreferencesKey("preferred_shorts_quality")
         val SPONSOR_BLOCK = booleanPreferencesKey("sponsor_block_enabled")
+        val SHOW_END_SCREEN_CARDS = booleanPreferencesKey("show_end_screen_cards")
         val BACKGROUND_PLAY = booleanPreferencesKey("background_play_enabled")
         val AUTO_PIP = booleanPreferencesKey("auto_pip_enabled")
 
@@ -139,6 +141,7 @@ class SettingsRepository(private val context: Context) {
             preferredQuality = VideoQuality.fromJsKey(prefs[Keys.PREFERRED_QUALITY]),
             preferredShortsQuality = VideoQuality.fromJsKey(prefs[Keys.PREFERRED_SHORTS_QUALITY]),
             sponsorBlockEnabled = prefs[Keys.SPONSOR_BLOCK] ?: true,
+            showEndScreenCards = prefs[Keys.SHOW_END_SCREEN_CARDS] ?: true,
             backgroundPlayEnabled = prefs[Keys.BACKGROUND_PLAY] ?: true,
             autoPipEnabled = prefs[Keys.AUTO_PIP] ?: true,
             showAdVideos = prefs[Keys.SHOW_AD_VIDEOS] ?: false,
@@ -223,6 +226,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setSponsorBlockEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.SPONSOR_BLOCK] = enabled }
+    }
+
+    suspend fun setShowEndScreenCards(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.SHOW_END_SCREEN_CARDS] = enabled }
     }
 
     suspend fun setBackgroundPlayEnabled(enabled: Boolean) {

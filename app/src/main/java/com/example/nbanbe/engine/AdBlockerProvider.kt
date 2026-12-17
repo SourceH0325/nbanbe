@@ -71,6 +71,15 @@ class RemoteAdBlockerProvider : AdBlockerProvider {
                 body.byteStream().copyTo(out)
             }
         }
+        // Clean up older downloaded ubo_*.xpi files so internal storage doesn't grow indefinitely
+        runCatching {
+            dir.listFiles { file ->
+                file.isFile &&
+                    file.name.startsWith("ubo_") &&
+                    file.name.endsWith(".xpi") &&
+                    file.name != targetFile.name
+            }?.forEach { oldFile -> oldFile.delete() }
+        }
         targetFile
     }
 

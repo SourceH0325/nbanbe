@@ -128,6 +128,7 @@ fun SettingsScreen(
     onQualitySelected: (VideoQuality) -> Unit,
     onShortsQualitySelected: (VideoQuality) -> Unit,
     onSponsorBlockChanged: (Boolean) -> Unit,
+    onShowEndScreenCardsChanged: (Boolean) -> Unit,
     onSleepTimerMinutesSelected: (Int) -> Unit,
     onBackgroundPlayChanged: (Boolean) -> Unit,
     onAutoPipChanged: (Boolean) -> Unit,
@@ -390,6 +391,13 @@ fun SettingsScreen(
                         subtitle = "영상 속 유튜버 광고(PPL)·인트로·구독 멘트 자동 건너뛰기",
                         checked = settings.sponsorBlockEnabled,
                         onCheckedChange = onSponsorBlockChanged
+                    )
+                    CardRowDivider()
+                    ToggleSettingRow(
+                        title = "영상 최종 화면 · 정보 카드 표시",
+                        subtitle = "영상 중 우상단 ⓘ 정보 카드 및 끝부분 추천 영상·채널 오버레이 표시",
+                        checked = settings.showEndScreenCards,
+                        onCheckedChange = onShowEndScreenCardsChanged
                     )
                     CardRowDivider()
                     val sleepLabel = sleepTimerRemainingSeconds?.let { sec ->
