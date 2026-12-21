@@ -908,13 +908,13 @@ class GeckoEngineManager(
                 val shouldEnableAdBlocker = !settings.showAdVideos
                 if (lastAppliedAdBlockerEnabled != shouldEnableAdBlocker) {
                     lastAppliedAdBlockerEnabled = shouldEnableAdBlocker
-                    syncAdBlockerEnabledState(shouldEnableAdBlocker)
+                    syncAdBlockerEnabledState(shouldEnableAdBlocker, settings)
                 }
             }
         }
     }
 
-    private suspend fun syncAdBlockerEnabledState(enabled: Boolean) {
+    private suspend fun syncAdBlockerEnabledState(enabled: Boolean, settings: BrowserSettings) {
         runCatching {
             val existingExtensions = awaitGeckoResult { runtime.webExtensionController.list() }
             val adBlocker = existingExtensions?.firstOrNull { ext ->
@@ -936,6 +936,19 @@ class GeckoEngineManager(
                         WebExtensionController.EnableSource.USER
                     )
                 }
+            }
+            val actualVersion = adBlocker.metaData.version.takeIf { it.isNotBlank() }
+            if (adBlocker.id == AdBlockerReleaseInfo.UBLOCK_ORIGIN_ID &&
+                actualVersion != null &&
+                actualVersion != settings.installedAdBlockerVersion
+            ) {
+                settingsRepository.updateAdBlockerMetadata(
+                    id = adBlocker.id,
+                    name = "uBlock Origin",
+                    version = actualVersion,
+                    updatedAtMillis = System.currentTimeMillis(),
+                    statusMessage = "uBlock Origin $actualVersion 적용 완료"
+                )
             }
             Log.i(TAG, "Synced ad-blocker enabled=$enabled (${adBlocker.id})")
         }.onFailure { e ->
@@ -999,8 +1012,22 @@ class GeckoEngineManager(
 
             val matchesUbo = existingAdBlocker != null &&
                 existingAdBlocker.id == AdBlockerReleaseInfo.UBLOCK_ORIGIN_ID
+            val actualInstalledVersion = existingAdBlocker?.metaData?.version?.takeIf { it.isNotBlank() }
+            if (matchesUbo &&
+                actualInstalledVersion != null &&
+                actualInstalledVersion != settings.installedAdBlockerVersion
+            ) {
+                settingsRepository.updateAdBlockerMetadata(
+                    id = existingAdBlocker!!.id,
+                    name = "uBlock Origin",
+                    version = actualInstalledVersion,
+                    updatedAtMillis = System.currentTimeMillis(),
+                    statusMessage = "uBlock Origin $actualInstalledVersion 적용 완료"
+                )
+            }
+            val effectiveInstalledVersion = actualInstalledVersion ?: settings.installedAdBlockerVersion
 
-            if (!forceCheck && matchesUbo && settings.installedAdBlockerVersion != "-") {
+            if (!forceCheck && matchesUbo && effectiveInstalledVersion != "-") {
                 return true
             }
 
@@ -1011,11 +1038,12 @@ class GeckoEngineManager(
                 return false
             }
 
+            var lastErrorSummary: String? = null
             for (release in candidates) {
                 try {
                     if (existingAdBlocker != null &&
                         existingAdBlocker.id == release.extensionId &&
-                        settings.installedAdBlockerVersion == release.version &&
+                        effectiveInstalledVersion == release.version &&
                         !forceCheck
                     ) {
                         settingsRepository.setAdBlockerStatus("최신 버전 사용 중 (${release.version})")
@@ -1024,7 +1052,7 @@ class GeckoEngineManager(
 
                     if (existingAdBlocker != null &&
                         existingAdBlocker.id == release.extensionId &&
-                        settings.installedAdBlockerVersion == release.version
+                        effectiveInstalledVersion == release.version
                     ) {
                         val updated = awaitGeckoResult {
                             runtime.webExtensionController.update(existingAdBlocker)
@@ -1044,6 +1072,7 @@ class GeckoEngineManager(
                     val installed = try {
                         awaitGeckoResult { runtime.webExtensionController.install(release.downloadUrl) }
                     } catch (directError: Exception) {
+                        if (isInstallPostponed(directError)) throw directError
                         Log.w(TAG, "Direct HTTPS install failed for ${release.name}, trying local file", directError)
                         val xpiFile = adBlockerProvider.downloadXpi(context, release)
                         val fileUri = Uri.fromFile(xpiFile).toString()
@@ -1083,18 +1112,57 @@ class GeckoEngineManager(
                     Log.i(TAG, "Installed ad-blocker: ${release.name} ($installedVersion)")
                     return true
                 } catch (e: Exception) {
-                    Log.w(TAG, "Failed to install ${release.name} (${release.version}), trying fallback", e)
+                    if (isInstallPostponed(e)) {
+                        Log.i(TAG, "Ad-blocker update postponed until restart: ${release.name} (${release.version})")
+                        settingsRepository.setAdBlockerStatus(
+                            "${release.name} ${release.version} 업데이트 준비 완료 (앱 재시작 시 적용)"
+                        )
+                        return true
+                    }
+                    lastErrorSummary = formatInstallError(e)
+                    Log.w(TAG, "Failed to install ${release.name} (${release.version}): $lastErrorSummary", e)
                     settingsRepository.setAdBlockerStatus(
-                        "${release.name} 호환 오류로 대체 확장 시도 중..."
+                        "${release.name} 설치 재시도 중... ($lastErrorSummary)"
                     )
                 }
             }
 
-            settingsRepository.setAdBlockerStatus("광고 차단 확장 설치에 실패했습니다.")
+            val reasonSuffix = lastErrorSummary?.let { " ($it)" }.orEmpty()
+            settingsRepository.setAdBlockerStatus("광고 차단 확장 설치에 실패했습니다$reasonSuffix")
             false
         } finally {
             _isUpdatingExtension.value = false
         }
+    }
+
+    private fun isInstallPostponed(error: Throwable): Boolean =
+        error is WebExtension.InstallException &&
+            error.code == WebExtension.InstallException.ErrorCodes.ERROR_POSTPONED
+
+    private fun formatInstallError(error: Throwable): String {
+        if (error is WebExtension.InstallException) {
+            return when (error.code) {
+                WebExtension.InstallException.ErrorCodes.ERROR_NETWORK_FAILURE -> "ERROR_NETWORK_FAILURE"
+                WebExtension.InstallException.ErrorCodes.ERROR_INCORRECT_HASH -> "ERROR_INCORRECT_HASH"
+                WebExtension.InstallException.ErrorCodes.ERROR_CORRUPT_FILE -> "ERROR_CORRUPT_FILE"
+                WebExtension.InstallException.ErrorCodes.ERROR_FILE_ACCESS -> "ERROR_FILE_ACCESS"
+                WebExtension.InstallException.ErrorCodes.ERROR_SIGNEDSTATE_REQUIRED -> "ERROR_SIGNEDSTATE_REQUIRED"
+                WebExtension.InstallException.ErrorCodes.ERROR_UNEXPECTED_ADDON_TYPE -> "ERROR_UNEXPECTED_ADDON_TYPE"
+                WebExtension.InstallException.ErrorCodes.ERROR_UNEXPECTED_ADDON_VERSION -> "ERROR_UNEXPECTED_ADDON_VERSION"
+                WebExtension.InstallException.ErrorCodes.ERROR_INCORRECT_ID -> "ERROR_INCORRECT_ID"
+                WebExtension.InstallException.ErrorCodes.ERROR_INVALID_DOMAIN -> "ERROR_INVALID_DOMAIN"
+                WebExtension.InstallException.ErrorCodes.ERROR_BLOCKLISTED -> "ERROR_BLOCKLISTED"
+                WebExtension.InstallException.ErrorCodes.ERROR_INCOMPATIBLE -> "ERROR_INCOMPATIBLE"
+                WebExtension.InstallException.ErrorCodes.ERROR_UNSUPPORTED_ADDON_TYPE -> "ERROR_UNSUPPORTED_ADDON_TYPE"
+                WebExtension.InstallException.ErrorCodes.ERROR_ADMIN_INSTALL_ONLY -> "ERROR_ADMIN_INSTALL_ONLY"
+                WebExtension.InstallException.ErrorCodes.ERROR_SOFT_BLOCKED -> "ERROR_SOFT_BLOCKED"
+                WebExtension.InstallException.ErrorCodes.ERROR_USER_CANCELED -> "ERROR_USER_CANCELED"
+                WebExtension.InstallException.ErrorCodes.ERROR_POSTPONED -> "ERROR_POSTPONED"
+                else -> "InstallException(${error.code})"
+            }
+        }
+        return error.message?.take(60)?.ifBlank { error.javaClass.simpleName }
+            ?: error.javaClass.simpleName
     }
 
     // -------------------------------------------------------------------------
