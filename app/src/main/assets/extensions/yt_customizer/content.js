@@ -439,9 +439,9 @@
         }
 
         let channelHref = null;
-        const directChannelLink = target.closest(
-          'a[href^="/@"], a[href^="/channel/"], a[href^="/c/"], a[href^="/user/"], a[href*="youtube.com/@"], a[href*="youtube.com/channel/"]'
-        );
+        const CHANNEL_LINK_SELECTOR =
+          'a[href^="/@"], a[href^="/channel/"], a[href^="/c/"], a[href^="/user/"], a[href*="youtube.com/@"], a[href*="youtube.com/channel/"]';
+        const directChannelLink = target.closest(CHANNEL_LINK_SELECTOR);
         if (directChannelLink) {
           channelHref = directChannelLink.getAttribute("href");
         } else {
@@ -449,38 +449,42 @@
             (target.getAttribute && target.getAttribute("aria-label")) ||
             (target.closest("[aria-label]")?.getAttribute("aria-label") || "")
           ).toLowerCase();
-          const isChannelTrigger =
-            !!target.closest(
-              "yt-avatar-shape, ytm-channel-thumbnail-with-link-renderer, yt-decorated-avatar-view-model, ytm-slim-owner-renderer, ytm-video-owner-renderer, .slim-owner-icon-and-title, .slim-owner-channel-name, .slim-owner-bylinetext"
-            ) ||
-            clickedAria.includes("채널로 이동") ||
-            clickedAria.includes("go to channel");
+          const ownerRow = target.closest(
+            "ytm-slim-owner-renderer, ytm-video-owner-renderer, .slim-owner-icon-and-title, .slim-owner-channel-name, .slim-owner-bylinetext"
+          );
+          const isAvatarTrigger = !!target.closest(
+            "yt-avatar-shape, ytm-channel-thumbnail-with-link-renderer, yt-decorated-avatar-view-model"
+          );
+          const isOwnerChannelTrigger =
+            !!ownerRow ||
+            ((isAvatarTrigger || clickedAria.includes("채널로 이동") || clickedAria.includes("go to channel")) &&
+              !!target.closest("ytm-slim-video-metadata-section-renderer, ytm-reel-player-overlay-renderer"));
 
-          if (isChannelTrigger) {
-            const metaRoot =
-              target.closest("ytm-slim-video-metadata-section-renderer, ytm-slim-owner-renderer, ytm-video-owner-renderer") ||
-              document.querySelector("ytm-slim-video-metadata-section-renderer") ||
-              document.body;
-            const innerLink = metaRoot
-              ? metaRoot.querySelector(
-                  'a[href^="/@"], a[href^="/channel/"], a[href^="/c/"], a[href^="/user/"], a[href*="youtube.com/@"], a[href*="youtube.com/channel/"]'
-                )
-              : null;
+          if (isOwnerChannelTrigger) {
+            const innerLink = ownerRow ? ownerRow.querySelector(CHANNEL_LINK_SELECTOR) : null;
             if (innerLink) {
               channelHref = innerLink.getAttribute("href");
-            } else if (metaRoot) {
-              const handleMatch = (metaRoot.textContent || "").match(/@([a-zA-Z0-9._-]{2,})/);
-              if (handleMatch && handleMatch[1]) {
-                channelHref = "/@" + handleMatch[1];
-              }
             }
             if (!channelHref) {
               const curVid = extractVideoId();
               let cid = (curVid && channelIdByVideoId[curVid]) || "";
               if (!cid) {
                 try {
-                  const initVd = window.wrappedJSObject && window.wrappedJSObject.ytInitialPlayerResponse && window.wrappedJSObject.ytInitialPlayerResponse.videoDetails;
-                  if (initVd && initVd.videoId === curVid && typeof initVd.channelId === "string") {
+                  const player = getUnwrappedPlayer();
+                  const pr = player && typeof player.getPlayerResponse === "function" ? player.getPlayerResponse() : null;
+                  const vd = pr && pr.videoDetails;
+                  if (vd && (!curVid || vd.videoId === curVid) && typeof vd.channelId === "string" && vd.channelId) {
+                    cid = vd.channelId;
+                  }
+                } catch (_) {}
+              }
+              if (!cid) {
+                try {
+                  const initVd =
+                    window.wrappedJSObject &&
+                    window.wrappedJSObject.ytInitialPlayerResponse &&
+                    window.wrappedJSObject.ytInitialPlayerResponse.videoDetails;
+                  if (initVd && (!curVid || initVd.videoId === curVid) && typeof initVd.channelId === "string" && initVd.channelId) {
                     cid = initVd.channelId;
                   }
                 } catch (_) {}
@@ -488,6 +492,14 @@
               if (cid) {
                 channelHref = "/channel/" + cid;
               }
+            }
+          } else if (isAvatarTrigger || clickedAria.includes("채널로 이동") || clickedAria.includes("go to channel")) {
+            const itemContainer = target.closest(
+              "ytm-channel-thumbnail-with-link-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-comment-thread-renderer"
+            );
+            const itemLink = itemContainer ? itemContainer.querySelector(CHANNEL_LINK_SELECTOR) : null;
+            if (itemLink) {
+              channelHref = itemLink.getAttribute("href");
             }
           }
         }
@@ -2177,11 +2189,89 @@
     }, 1800);
   }
 
+  function cancelHoldSpeedGesture() {
+    const targets = [
+      document.getElementById("shorts-player"),
+      document.querySelector(".html5-video-player"),
+      document.querySelector("ytm-shorts-player-controls"),
+      document.querySelector("ytm-reel-video-renderer[is-active]"),
+      document.activeElement,
+      document
+    ].filter(Boolean);
+
+    const seen = new Set();
+    for (const el of targets) {
+      if (seen.has(el)) continue;
+      seen.add(el);
+      try {
+        if (typeof PointerEvent === "function") {
+          el.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, cancelable: true, isPrimary: true }));
+          el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, isPrimary: true }));
+        }
+      } catch (_) {}
+      try {
+        el.dispatchEvent(new Event("touchcancel", { bubbles: true, cancelable: true }));
+        el.dispatchEvent(new Event("touchend", { bubbles: true, cancelable: true }));
+      } catch (_) {}
+      try {
+        el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+      } catch (_) {}
+    }
+  }
+
+  function enforceShortsMiniNormalSpeed(targetVideo) {
+    if (!videoOnlyMode || !location.pathname.startsWith("/shorts/")) return;
+    try {
+      const video = targetVideo || getActiveVideo();
+      if (video && Math.abs((video.playbackRate || 1) - 1) > 0.05) {
+        video.playbackRate = 1;
+        const player = getUnwrappedPlayer();
+        if (player && typeof player.setPlaybackRate === "function") {
+          player.setPlaybackRate(1);
+        }
+      }
+    } catch (_) {}
+  }
+
   function handleVideoOnlyMode(message) {
     videoOnlyMode = !!message.enabled;
     applyRootAttributes();
 
     if (videoOnlyMode) {
+      cancelHoldSpeedGesture();
+      if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
+        if (message.resumeIfPlaying) {
+          miniTransitionProtectUntil = Date.now() + 2500;
+          lastUserGestureTime = 0;
+        }
+        document.exitFullscreen().catch(() => {});
+        setTimeout(() => {
+          if (videoOnlyMode) triggerPlayerRelayout(0);
+        }, 120);
+        setTimeout(() => {
+          if (videoOnlyMode) triggerPlayerRelayout(0);
+        }, 320);
+      }
+      if (location.pathname.startsWith("/shorts/")) {
+        enforceShortsMiniNormalSpeed();
+        setTimeout(() => {
+          if (videoOnlyMode) {
+            cancelHoldSpeedGesture();
+            enforceShortsMiniNormalSpeed();
+          }
+        }, 150);
+        setTimeout(() => {
+          if (videoOnlyMode) {
+            cancelHoldSpeedGesture();
+            enforceShortsMiniNormalSpeed();
+          }
+        }, 400);
+        setTimeout(() => {
+          if (videoOnlyMode) {
+            enforceShortsMiniNormalSpeed();
+          }
+        }, 750);
+      }
       if (message.resumeIfPlaying) {
         explicitlyPausedInVideoOnly = false;
       }
@@ -2537,6 +2627,14 @@
       if (initVid) startVideoLoadTrace("initial");
     }
   }, { once: true });
+  document.addEventListener("ratechange", (event) => {
+    if (!videoOnlyMode || !location.pathname.startsWith("/shorts/")) return;
+    const v = event.target;
+    if (v && v.tagName === "VIDEO" && Math.abs((v.playbackRate || 1) - 1) > 0.05) {
+      cancelHoldSpeedGesture();
+      enforceShortsMiniNormalSpeed(v);
+    }
+  }, true);
   document.addEventListener("focusin", updateSearchOverlayState, true);
   document.addEventListener("focusout", () => setTimeout(updateSearchOverlayState, 120), true);
   document.addEventListener("fullscreenchange", () => {

@@ -434,6 +434,11 @@ class MainActivity : ComponentActivity() {
             engineManager.keepPlaybackSessionActive()
             engineManager.setBackgroundMode(enabled = true, resumeIfPlaying = shouldResume)
             engineManager.setVideoOnlyMode(enabled = true, resumeIfPlaying = shouldResume)
+            // Exit GeckoView DOM fullscreen when entering PiP so the fullscreen top-layer/backdrop
+            // does not render a black screen inside the resized PiP SurfaceView.
+            if (engineManager.navigationState.value.isFullscreenVideo) {
+                engineManager.exitFullscreen()
+            }
             if (shouldResume) {
                 window.decorView.postDelayed({
                     if (isInPictureInPictureMode) {
@@ -556,6 +561,9 @@ class MainActivity : ComponentActivity() {
         val shouldResume = engineManager.wasRecentlyPlaying(3000L)
         engineManager.keepPlaybackSessionActive()
         engineManager.setBackgroundMode(enabled = true, resumeIfPlaying = shouldResume)
+        if (engineManager.navigationState.value.isFullscreenVideo) {
+            engineManager.exitFullscreen()
+        }
         // Only enable video-only mode inside onPictureInPictureModeChanged(true)
         // so cancelled PiP or screenshot events can never leave the screen stuck in video-only mode.
         val params = buildPipParams(autoEnter = currentSettings.autoPipEnabled)

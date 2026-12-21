@@ -85,6 +85,11 @@ html[data-ytb-video-only="true"] .html5-video-container {
   overflow: hidden !important;
 }
 
+html[data-ytb-video-only="true"] ::backdrop {
+  display: none !important;
+  background: transparent !important;
+}
+
 html[data-ytb-video-only="true"] video {
   position: fixed !important;
   top: 0 !important;
