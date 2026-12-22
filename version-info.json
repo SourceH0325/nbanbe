@@ -1,8 +1,8 @@
 {
-  "versionCode": 7,
-  "versionName": "1.0.",
-  "debugVersion": "1.0.6-debug",
-  "releaseVersion": "1.0.6",
+  "versionCode": 8,
+  "versionName": "1.0.7",
+  "debugVersion": "1.0.7-debug",
+  "releaseVersion": "1.0.7",
   
   "githubUrl": "https://github.com/SourceH0325/nbanbe",
   "githubRepo": "SourceH0325/nbanbe"

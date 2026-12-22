@@ -262,13 +262,13 @@ fun BrowserScreen(
                 )
             }
 
-            // Swipe-down handle at top edge when watching a video to drop into mini player
+            // Swipe-down handle at top center gap (narrow/thin so it never overlaps logo or search button)
             if (showChrome && !isMiniActive && (mediaState.isWatchPage || mediaState.isActive)) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .fillMaxWidth(0.45f)
-                        .height(20.dp)
+                        .width(88.dp)
+                        .height(12.dp)
                         .pointerInput(Unit) {
                             detectVerticalDragGestures(
                                 onDragStart = { dragAccumulator = 0f },

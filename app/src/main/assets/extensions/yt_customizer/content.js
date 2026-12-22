@@ -398,6 +398,27 @@
     return true;
   }
 
+  function findTopbarSearchButton(targetEl) {
+    if (!targetEl || typeof targetEl.closest !== "function") return null;
+    const direct = targetEl.closest(
+      'ytm-mobile-topbar-renderer button[aria-label*="검색"], ytm-mobile-topbar-renderer button[aria-label*="Search"], header button[aria-label*="검색"], header button[aria-label*="Search"], ytm-mobile-topbar-renderer button.icon-button.search-icon, ytm-mobile-topbar-renderer .search-icon'
+    );
+    if (direct) return direct;
+    const inHeaderBtn = targetEl.closest("ytm-mobile-topbar-renderer button, header button");
+    if (!inHeaderBtn || inHeaderBtn.id === "ytb-native-settings-btn") return null;
+    const label = (
+      (inHeaderBtn.getAttribute("aria-label") || "") +
+      " " +
+      (inHeaderBtn.getAttribute("title") || "") +
+      " " +
+      (inHeaderBtn.querySelector("[aria-label]")?.getAttribute("aria-label") || "")
+    ).toLowerCase();
+    if (label.includes("검색") || label.includes("search")) {
+      return inHeaderBtn;
+    }
+    return null;
+  }
+
   function installLogoMiniPlayerInterceptor() {
     document.addEventListener(
       "click",
@@ -405,7 +426,8 @@
         if (videoOnlyMode) return;
         if (location.pathname !== "/watch" && !location.pathname.startsWith("/shorts/")) return;
 
-        const target = event.target;
+        const rawTarget = event.target;
+        const target = rawTarget && rawTarget.nodeType === 1 ? rawTarget : rawTarget && rawTarget.parentElement;
         if (!target || typeof target.closest !== "function") return;
 
         // 2a. YouTube logo in mobile header -> open Home above mini player
@@ -413,22 +435,22 @@
           'ytm-home-logo, a.mobile-topbar-header-endpoint, button.mobile-topbar-header-endpoint, a#logo, a[aria-label="YouTube 홈"], a[aria-label="YouTube Home"]'
         );
         if (logoEl) {
-          event.preventDefault();
-          event.stopPropagation();
-          event.stopImmediatePropagation();
-          triggerMiniPlayerNavigation("https://m.youtube.com");
+          if (triggerMiniPlayerNavigation("https://m.youtube.com")) {
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation();
+          }
           return;
         }
 
         // 2a-2. Search button in /watch mobile header -> drop video to Mini Player & open Search cleanly on Home!
-        const topbarSearchBtn = target.closest(
-          'ytm-mobile-topbar-renderer button[aria-label*="검색"], ytm-mobile-topbar-renderer button[aria-label*="Search"], header button[aria-label*="검색"], header button[aria-label*="Search"]'
-        );
+        const topbarSearchBtn = findTopbarSearchButton(target);
         if (topbarSearchBtn) {
-          event.preventDefault();
-          event.stopPropagation();
-          event.stopImmediatePropagation();
-          triggerMiniPlayerNavigation("https://m.youtube.com/?nbanbe_open_search=1");
+          if (triggerMiniPlayerNavigation("https://m.youtube.com/?nbanbe_open_search=1")) {
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation();
+          }
           return;
         }
 
@@ -1216,9 +1238,15 @@
   function tryOpenHomeSearchIfRequested(attempt) {
     if (pendingHomeSearchHandled) return;
     if (location.search.indexOf("nbanbe_open_search=1") === -1) return;
-    const searchBtn = document.querySelector(
-      'ytm-mobile-topbar-renderer button[aria-label*="검색"], ytm-mobile-topbar-renderer button[aria-label*="Search"], header button[aria-label*="검색"], header button[aria-label*="Search"]'
-    );
+    const searchBtn =
+      document.querySelector(
+        'ytm-mobile-topbar-renderer button[aria-label*="검색"], ytm-mobile-topbar-renderer button[aria-label*="Search"], header button[aria-label*="검색"], header button[aria-label*="Search"], ytm-mobile-topbar-renderer button.icon-button.search-icon'
+      ) ||
+      Array.from(document.querySelectorAll("ytm-mobile-topbar-renderer button, header button")).find((b) => {
+        if (b.id === "ytb-native-settings-btn") return false;
+        const lbl = ((b.getAttribute("aria-label") || "") + " " + (b.getAttribute("title") || "")).toLowerCase();
+        return lbl.includes("검색") || lbl.includes("search");
+      });
     if (searchBtn && typeof searchBtn.click === "function") {
       pendingHomeSearchHandled = true;
       try {
@@ -1227,9 +1255,495 @@
       searchBtn.click();
       return;
     }
-    if ((attempt || 0) < 12) {
+    if ((attempt || 0) < 25) {
       setTimeout(() => tryOpenHomeSearchIfRequested((attempt || 0) + 1), 180);
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4d. Caption Auto-Translate Picker & Player API Fix for m.youtube.com
+  //     Fixes GeckoView/mobile-web bug where selecting "자동 번역" / "Auto-translate"
+  //     fails to open the language list or fails to apply tlang to the player.
+  // ---------------------------------------------------------------------------
+  const FALLBACK_TRANSLATION_LANGUAGES = [
+    { languageCode: "ko", languageName: "한국어" },
+    { languageCode: "en", languageName: "영어 (English)" },
+    { languageCode: "ja", languageName: "일본어 (日本語)" },
+    { languageCode: "zh-Hans", languageName: "중국어(간체)" },
+    { languageCode: "zh-Hant", languageName: "중국어(번체)" },
+    { languageCode: "es", languageName: "스페인어 (Español)" },
+    { languageCode: "fr", languageName: "프랑스어 (Français)" },
+    { languageCode: "de", languageName: "독일어 (Deutsch)" },
+    { languageCode: "vi", languageName: "베트남어 (Tiếng Việt)" },
+    { languageCode: "th", languageName: "태국어 (ไทย)" },
+    { languageCode: "id", languageName: "인도네시아어 (Bahasa Indonesia)" },
+    { languageCode: "ru", languageName: "러시아어 (Русский)" },
+    { languageCode: "pt", languageName: "포르투갈어 (Português)" },
+    { languageCode: "it", languageName: "이탈리아어 (Italiano)" },
+    { languageCode: "ar", languageName: "아랍어 (العربية)" },
+    { languageCode: "hi", languageName: "힌디어 (हिन्दी)" }
+  ];
+
+  let captionToastTimer = null;
+  let lastAutoTranslateTriggerAt = 0;
+
+  function readCaptionText(obj) {
+    if (!obj) return "";
+    if (typeof obj === "string") return obj;
+    if (typeof obj.simpleText === "string") return obj.simpleText;
+    if (Array.isArray(obj.runs)) {
+      return obj.runs.map((r) => (r && typeof r.text === "string" ? r.text : "")).join("");
+    }
+    return "";
+  }
+
+  function getPlayerCaptionRenderer() {
+    const curVid = extractVideoId() || "";
+    try {
+      const player = getUnwrappedPlayer();
+      const pr = player && typeof player.getPlayerResponse === "function" ? player.getPlayerResponse() : null;
+      const vd = pr && pr.videoDetails;
+      if (pr && (!curVid || !vd || vd.videoId === curVid)) {
+        const renderer = pr.captions && pr.captions.playerCaptionsTracklistRenderer;
+        if (renderer) return renderer;
+      }
+    } catch (_) {}
+    try {
+      const initResp = window.wrappedJSObject && window.wrappedJSObject.ytInitialPlayerResponse;
+      const vd = initResp && initResp.videoDetails;
+      if (initResp && (!curVid || !vd || vd.videoId === curVid)) {
+        const renderer = initResp.captions && initResp.captions.playerCaptionsTracklistRenderer;
+        if (renderer) return renderer;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function getAvailableCaptionTracks(player) {
+    const tracks = [];
+    const seen = new Set();
+    const pushTrack = (t) => {
+      if (!t || typeof t !== "object") return;
+      const code = typeof t.languageCode === "string" ? t.languageCode : "";
+      if (!code) return;
+      const vssId = typeof t.vssId === "string" ? t.vssId : "";
+      const kind = typeof t.kind === "string" ? t.kind : "";
+      const key = code + "|" + vssId + "|" + kind;
+      if (seen.has(key)) return;
+      seen.add(key);
+      tracks.push({
+        languageCode: code,
+        vssId: vssId,
+        kind: kind,
+        name: readCaptionText(t.name) || t.displayName || code,
+        isTranslatable: t.isTranslatable !== false
+      });
+    };
+    try {
+      if (player && typeof player.getOption === "function") {
+        const list = player.getOption("captions", "tracklist");
+        if (list && list.length) {
+          for (let i = 0; i < list.length; i++) pushTrack(list[i]);
+        }
+      }
+    } catch (_) {}
+    try {
+      const renderer = getPlayerCaptionRenderer();
+      const rawTracks = renderer && renderer.captionTracks;
+      if (rawTracks && rawTracks.length) {
+        for (let i = 0; i < rawTracks.length; i++) pushTrack(rawTracks[i]);
+      }
+    } catch (_) {}
+    return tracks;
+  }
+
+  function getAvailableTranslationLanguages(player) {
+    const langs = [];
+    const seen = new Set();
+    const pushLang = (code, name) => {
+      if (!code || seen.has(code)) return;
+      seen.add(code);
+      langs.push({ languageCode: String(code), languageName: String(name || code) });
+    };
+    try {
+      if (player && typeof player.getOption === "function") {
+        const list = player.getOption("captions", "translationLanguages");
+        if (list && list.length) {
+          for (let i = 0; i < list.length; i++) {
+            const item = list[i];
+            if (item && item.languageCode) {
+              pushLang(item.languageCode, readCaptionText(item.languageName) || item.languageName);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    if (langs.length === 0) {
+      try {
+        const renderer = getPlayerCaptionRenderer();
+        const list = renderer && renderer.translationLanguages;
+        if (list && list.length) {
+          for (let i = 0; i < list.length; i++) {
+            const item = list[i];
+            if (item && item.languageCode) {
+              pushLang(item.languageCode, readCaptionText(item.languageName) || item.languageName);
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    if (langs.length === 0) {
+      for (let i = 0; i < FALLBACK_TRANSLATION_LANGUAGES.length; i++) {
+        const item = FALLBACK_TRANSLATION_LANGUAGES[i];
+        pushLang(item.languageCode, item.languageName);
+      }
+    }
+    // Pin Korean first, then English & Japanese for quick selection
+    const priority = { ko: 0, en: 1, ja: 2, "zh-Hans": 3, "zh-Hant": 4 };
+    langs.sort((a, b) => {
+      const pa = a.languageCode in priority ? priority[a.languageCode] : 99;
+      const pb = b.languageCode in priority ? priority[b.languageCode] : 99;
+      if (pa !== pb) return pa - pb;
+      return a.languageName.localeCompare(b.languageName);
+    });
+    return langs;
+  }
+
+  function showCaptionToast(text) {
+    try {
+      const playerHost = document.getElementById("player-container-id");
+      const targetParent = playerHost || document.body || document.documentElement;
+      if (!targetParent) return;
+      let toast = document.getElementById("ytb-caption-toast");
+      if (!toast) {
+        toast = document.createElement("div");
+        toast.id = "ytb-caption-toast";
+        toast.setAttribute("role", "status");
+        toast.setAttribute("aria-live", "polite");
+      }
+      if (toast.parentElement !== targetParent) {
+        targetParent.appendChild(toast);
+      }
+      toast.setAttribute("data-ytb-host", playerHost ? "player" : "body");
+      toast.textContent = text;
+      toast.setAttribute("data-ytb-visible", "true");
+      clearTimeout(captionToastTimer);
+      captionToastTimer = setTimeout(() => {
+        if (toast) toast.setAttribute("data-ytb-visible", "false");
+      }, 2400);
+    } catch (_) {}
+  }
+
+  function closeYouTubeSettingsDialogs() {
+    try {
+      const closeBtn = document.querySelector(
+        'ytm-dialog button[aria-label*="닫기"], ytm-dialog button[aria-label*="Close"], ytm-dialog .dialog-buttons button, ytm-bottom-sheet-renderer button[aria-label*="닫기"], ytm-bottom-sheet-renderer button[aria-label*="Close"]'
+      );
+      if (closeBtn && typeof closeBtn.click === "function") {
+        closeBtn.click();
+        return;
+      }
+      const backdrop = document.querySelector("c3-overlay, .dialog-backdrop, tp-yt-iron-overlay-backdrop");
+      if (backdrop && typeof backdrop.click === "function") {
+        backdrop.click();
+      }
+    } catch (_) {}
+  }
+
+  function closeCaptionTranslateModal() {
+    const modal = document.getElementById("ytb-caption-translate-modal");
+    if (modal) {
+      modal.setAttribute("data-ytb-visible", "false");
+    }
+  }
+
+  function applyCaptionAutoTranslate(targetLang) {
+    const player = getUnwrappedPlayer();
+    if (!player) {
+      showCaptionToast("플레이어를 찾을 수 없습니다");
+      return false;
+    }
+
+    try {
+      if (typeof player.loadModule === "function") {
+        player.loadModule("captions");
+      }
+      if (typeof player.toggleSubtitlesOn === "function") {
+        player.toggleSubtitlesOn();
+      }
+    } catch (_) {}
+
+    const tracks = getAvailableCaptionTracks(player);
+    let currentTrack = null;
+    try {
+      if (typeof player.getOption === "function") {
+        const active = player.getOption("captions", "track");
+        if (active && active.languageCode) {
+          currentTrack = {
+            languageCode: String(active.languageCode),
+            vssId: typeof active.vssId === "string" ? active.vssId : "",
+            kind: typeof active.kind === "string" ? active.kind : ""
+          };
+        }
+      }
+    } catch (_) {}
+
+    const baseTrack =
+      currentTrack ||
+      tracks.find((t) => t.isTranslatable && t.kind !== "asr") ||
+      tracks.find((t) => t.isTranslatable) ||
+      tracks[0] ||
+      null;
+
+    if (!baseTrack) {
+      showCaptionToast("이 영상에는 번역할 원본 자막이 없습니다");
+      return false;
+    }
+
+    const directNativeTrack = tracks.find(
+      (t) => t.languageCode === targetLang.languageCode && t.kind !== "asr"
+    );
+
+    const buildTrackPayload = () => {
+      const spec = directNativeTrack
+        ? { languageCode: directNativeTrack.languageCode }
+        : {
+            languageCode: baseTrack.languageCode,
+            translationLanguage: {
+              languageCode: targetLang.languageCode,
+              languageName: targetLang.languageName
+            }
+          };
+      if (directNativeTrack) {
+        if (directNativeTrack.vssId) spec.vssId = directNativeTrack.vssId;
+      } else {
+        if (baseTrack.vssId) spec.vssId = baseTrack.vssId;
+        if (baseTrack.kind) spec.kind = baseTrack.kind;
+      }
+      return typeof cloneInto === "function" && window.wrappedJSObject
+        ? cloneInto(spec, window.wrappedJSObject)
+        : spec;
+    };
+
+    const applyOnce = () => {
+      try {
+        if (typeof player.loadModule === "function") {
+          player.loadModule("captions");
+        }
+        if (typeof player.toggleSubtitlesOn === "function") {
+          player.toggleSubtitlesOn();
+        }
+        if (typeof player.setOption === "function") {
+          player.setOption("captions", "track", buildTrackPayload());
+        }
+      } catch (_) {}
+    };
+
+    applyOnce();
+    setTimeout(applyOnce, 220);
+    setTimeout(applyOnce, 600);
+
+    closeCaptionTranslateModal();
+    closeYouTubeSettingsDialogs();
+    showCaptionToast("자막 자동 번역 · " + targetLang.languageName);
+    sendDebugEvent(
+      "STAGE",
+      "CC",
+      "자막 자동 번역 적용 (" + baseTrack.languageCode + " → " + targetLang.languageCode + ")",
+      "",
+      false
+    );
+    return true;
+  }
+
+  function openCaptionTranslateModal(sourceSelect) {
+    const now = Date.now();
+    if (now - lastAutoTranslateTriggerAt < 300) return;
+    lastAutoTranslateTriggerAt = now;
+
+    const player = getUnwrappedPlayer();
+    const tracks = getAvailableCaptionTracks(player);
+    if (tracks.length === 0) {
+      showCaptionToast("이 영상에는 원본 자막이 없어 자동 번역을 사용할 수 없습니다");
+      return;
+    }
+    const languages = getAvailableTranslationLanguages(player);
+
+    let modal = document.getElementById("ytb-caption-translate-modal");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "ytb-caption-translate-modal";
+      modal.setAttribute("role", "dialog");
+      modal.setAttribute("aria-modal", "true");
+      modal.setAttribute("aria-label", "자막 자동 번역 언어 선택");
+
+      const sheet = document.createElement("div");
+      sheet.id = "ytb-ct-sheet";
+
+      const header = document.createElement("div");
+      header.id = "ytb-ct-header";
+
+      const title = document.createElement("div");
+      title.id = "ytb-ct-title";
+      title.textContent = "자막 자동 번역";
+
+      const closeBtn = document.createElement("button");
+      closeBtn.id = "ytb-ct-close";
+      closeBtn.type = "button";
+      closeBtn.setAttribute("aria-label", "닫기");
+      closeBtn.textContent = "×";
+      closeBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        closeCaptionTranslateModal();
+      });
+
+      header.appendChild(title);
+      header.appendChild(closeBtn);
+
+      const searchInput = document.createElement("input");
+      searchInput.id = "ytb-ct-search";
+      searchInput.type = "search";
+      searchInput.placeholder = "언어 검색 (예: 한국어, 영어, 일본어)";
+      searchInput.autocomplete = "off";
+
+      const listEl = document.createElement("div");
+      listEl.id = "ytb-ct-list";
+
+      sheet.appendChild(header);
+      sheet.appendChild(searchInput);
+      sheet.appendChild(listEl);
+      modal.appendChild(sheet);
+
+      modal.addEventListener("click", (e) => {
+        if (e.target === modal) {
+          closeCaptionTranslateModal();
+        }
+      });
+
+      (document.body || document.documentElement).appendChild(modal);
+    }
+
+    const searchInput = modal.querySelector("#ytb-ct-search");
+    const listEl = modal.querySelector("#ytb-ct-list");
+
+    const renderList = (query) => {
+      const q = (query || "").trim().toLowerCase();
+      listEl.textContent = "";
+      let count = 0;
+      for (let i = 0; i < languages.length; i++) {
+        const lang = languages[i];
+        if (
+          q &&
+          lang.languageName.toLowerCase().indexOf(q) === -1 &&
+          lang.languageCode.toLowerCase().indexOf(q) === -1
+        ) {
+          continue;
+        }
+        count++;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "ytb-ct-item";
+        btn.textContent = lang.languageName;
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          applyCaptionAutoTranslate(lang);
+        });
+        listEl.appendChild(btn);
+      }
+      if (count === 0) {
+        const empty = document.createElement("div");
+        empty.className = "ytb-ct-empty";
+        empty.textContent = "일치하는 언어가 없습니다";
+        listEl.appendChild(empty);
+      }
+    };
+
+    if (searchInput) {
+      searchInput.value = "";
+      searchInput.oninput = () => renderList(searchInput.value);
+    }
+    renderList("");
+    modal.setAttribute("data-ytb-visible", "true");
+
+    // Reset the source <select> away from the stuck auto-translate option if needed
+    // so re-selecting "자동 번역" later always fires a fresh change event.
+    if (sourceSelect && sourceSelect.tagName === "SELECT") {
+      setTimeout(() => {
+        try {
+          if (sourceSelect.selectedIndex >= 0) {
+            const opt = sourceSelect.options[sourceSelect.selectedIndex];
+            const txt = ((opt && opt.textContent) || "").trim().toLowerCase();
+            if (txt.includes("자동 번역") || txt.includes("auto-translate")) {
+              const fallbackIdx = Array.from(sourceSelect.options).findIndex((o) => {
+                const t = (o.textContent || "").trim().toLowerCase();
+                return t && !t.includes("자동 번역") && !t.includes("auto-translate") && !t.includes("사용 안") && t !== "off";
+              });
+              if (fallbackIdx >= 0) {
+                sourceSelect.selectedIndex = fallbackIdx;
+              }
+            }
+          }
+        } catch (_) {}
+      }, 150);
+    }
+  }
+
+  function isAutoTranslateLabel(text) {
+    if (!text) return false;
+    const normalized = text.trim().toLowerCase();
+    return (
+      normalized === "자동 번역" ||
+      normalized.startsWith("자동 번역") ||
+      normalized === "auto-translate" ||
+      normalized.startsWith("auto-translate")
+    );
+  }
+
+  function installCaptionAutoTranslateFix() {
+    // 1. Intercept <select> change when user chooses "자동 번역" / "Auto-translate" in m.youtube.com settings
+    document.addEventListener(
+      "change",
+      (event) => {
+        if (videoOnlyMode || location.pathname !== "/watch") return;
+        const sel = event.target;
+        if (!sel || sel.tagName !== "SELECT") return;
+        const selectedOpt = sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+        const optText = selectedOpt ? (selectedOpt.textContent || "").trim() : "";
+        const optVal = (sel.value || "").toLowerCase();
+        if (isAutoTranslateLabel(optText) || optVal === "auto-translate" || optVal === "autotranslate") {
+          event.stopImmediatePropagation();
+          openCaptionTranslateModal(sel);
+        }
+      },
+      true
+    );
+
+    // 2. Intercept custom bottom-sheet / menu item click on "자동 번역" / "Auto-translate"
+    document.addEventListener(
+      "click",
+      (event) => {
+        if (videoOnlyMode || location.pathname !== "/watch") return;
+        const rawTarget = event.target;
+        const target = rawTarget && rawTarget.nodeType === 1 ? rawTarget : rawTarget && rawTarget.parentElement;
+        if (!target || typeof target.closest !== "function") return;
+        if (target.closest("#ytb-caption-translate-modal")) return;
+
+        const menuItem = target.closest(
+          'ytm-menu-service-item-renderer, ytm-menu-item, yt-list-item-view-model, [role="menuitem"], [role="option"], ytm-bottom-sheet-renderer button, ytm-dialog button, .ytp-menuitem'
+        );
+        if (!menuItem) return;
+        const text = (menuItem.textContent || "").trim();
+        if (text.length <= 40 && isAutoTranslateLabel(text)) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+          openCaptionTranslateModal(null);
+        }
+      },
+      true
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -2481,6 +2995,7 @@
   function onUrlChanged() {
     if (location.href === lastUrl) return;
     lastUrl = location.href;
+    closeCaptionTranslateModal();
     if (adMutedForSkip) {
       const activeVideo = getActiveVideo();
       if (activeVideo) {
@@ -2618,6 +3133,7 @@
   installMediaPauseGuard();
   installVisibilityBypass();
   installLogoMiniPlayerInterceptor();
+  installCaptionAutoTranslateFix();
   window.addEventListener("DOMContentLoaded", () => {
     injectTopbarSettingsButton();
     tryOpenHomeSearchIfRequested(0);

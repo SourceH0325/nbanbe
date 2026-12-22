@@ -641,3 +641,152 @@ html[data-ytb-searching="true"] #ytb-native-settings-btn,
 html[data-ytb-video-only="true"] #ytb-native-settings-btn {
   display: none !important;
 }
+
+/* --------------------------------------------------------------------------
+ * 8. Caption Auto-Translate Language Picker Modal & Confirmation Toast
+ * -------------------------------------------------------------------------- */
+#ytb-caption-translate-modal {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 2147483645 !important;
+  display: none !important;
+  align-items: flex-end !important;
+  justify-content: center !important;
+  background: rgba(0, 0, 0, 0.62) !important;
+  padding: 12px !important;
+  box-sizing: border-box !important;
+}
+
+#ytb-caption-translate-modal[data-ytb-visible="true"] {
+  display: flex !important;
+}
+
+html[data-ytb-video-only="true"] #ytb-caption-translate-modal {
+  display: none !important;
+}
+
+#ytb-ct-sheet {
+  width: 100% !important;
+  max-width: 440px !important;
+  max-height: 72vh !important;
+  display: flex !important;
+  flex-direction: column !important;
+  background: #14161d !important;
+  border: 1px solid #282d3d !important;
+  border-radius: 18px !important;
+  overflow: hidden !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65) !important;
+}
+
+#ytb-ct-header {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  padding: 14px 16px 10px 16px !important;
+}
+
+#ytb-ct-title {
+  color: #ffffff !important;
+  font-size: 16px !important;
+  font-weight: 700 !important;
+  line-height: 1.3 !important;
+}
+
+#ytb-ct-close {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 32px !important;
+  height: 32px !important;
+  border: none !important;
+  border-radius: 50% !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #e5e9f2 !important;
+  font-size: 20px !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+}
+
+#ytb-ct-search {
+  margin: 0 14px 10px 14px !important;
+  padding: 10px 12px !important;
+  border: 1px solid #2c3347 !important;
+  border-radius: 10px !important;
+  background: #1b1e28 !important;
+  color: #ffffff !important;
+  font-size: 14px !important;
+  outline: none !important;
+  box-sizing: border-box !important;
+}
+
+#ytb-ct-search::placeholder {
+  color: #8b93a7 !important;
+}
+
+#ytb-ct-list {
+  flex: 1 1 auto !important;
+  overflow-y: auto !important;
+  padding: 0 10px 12px 10px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 4px !important;
+}
+
+.ytb-ct-item {
+  width: 100% !important;
+  text-align: left !important;
+  padding: 11px 14px !important;
+  border: none !important;
+  border-radius: 10px !important;
+  background: transparent !important;
+  color: #e8ecf5 !important;
+  font-size: 14.5px !important;
+  font-weight: 500 !important;
+  cursor: pointer !important;
+  touch-action: manipulation !important;
+}
+
+.ytb-ct-item:active {
+  background: #232838 !important;
+}
+
+.ytb-ct-empty {
+  padding: 20px 12px !important;
+  text-align: center !important;
+  color: #8b93a7 !important;
+  font-size: 13.5px !important;
+}
+
+#ytb-caption-toast {
+  position: absolute !important;
+  top: 10px !important;
+  left: 10px !important;
+  z-index: 2147483637 !important;
+  display: none !important;
+  padding: 6px 11px !important;
+  border-radius: 10px !important;
+  background: rgba(15, 23, 42, 0.9) !important;
+  border: 1px solid rgba(96, 165, 250, 0.55) !important;
+  color: #f5f5f5 !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  line-height: 1.25 !important;
+  white-space: nowrap !important;
+  pointer-events: none !important;
+  user-select: none !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45) !important;
+}
+
+#ytb-caption-toast[data-ytb-visible="true"] {
+  display: inline-flex !important;
+}
+
+#ytb-caption-toast[data-ytb-host="body"] {
+  position: fixed !important;
+  top: 58px !important;
+  left: 10px !important;
+}
+
+html[data-ytb-video-only="true"] #ytb-caption-toast {
+  display: none !important;
+}
