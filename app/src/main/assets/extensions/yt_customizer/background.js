@@ -17,18 +17,25 @@ let currentSettings = {
   showPostsChannel: true,
   hideComments: false,
   hideAiFeatures: true,
+  hidePopupsAndShopping: true,
+  returnYoutubeDislikeEnabled: false,
   debugOverlayEnabled: false,
   preferredQuality: "auto",
   preferredShortsQuality: "auto",
+  defaultPlaybackSpeed: 1.0,
+  loopSingleVideo: false,
   sponsorBlockEnabled: true,
+  sponsorBlockCategories: ["sponsor", "selfpromo", "interaction", "intro", "outro"],
   showEndScreenCards: true,
   backgroundPlayEnabled: true,
   showAdVideos: false,
-  showAdWaitBadge: true
+  showAdWaitBadge: true,
+  hasAppUpdate: false
 };
 
 const sponsorCache = new Map();
 const endscreenCache = new Map();
+const dislikeCache = new Map();
 const SPONSOR_CATEGORIES = encodeURIComponent(
   JSON.stringify(["sponsor", "selfpromo", "interaction", "intro", "outro"])
 );
@@ -298,6 +305,28 @@ async function fetchSponsorSegments(videoId) {
   }
 }
 
+async function fetchDislikeCount(videoId) {
+  if (!videoId || typeof videoId !== "string") return null;
+  if (dislikeCache.has(videoId)) return dislikeCache.get(videoId);
+  try {
+    const url = "https://returnyoutubedislikeapi.com/votes?videoId=" + encodeURIComponent(videoId);
+    const resp = await fetch(url, { method: "GET", credentials: "omit", cache: "no-store" });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const dislikes = typeof data.dislikes === "number" && isFinite(data.dislikes) ? Math.max(0, Math.round(data.dislikes)) : null;
+    if (dislikes !== null) {
+      if (dislikeCache.size > 80) {
+        const firstKey = dislikeCache.keys().next().value;
+        dislikeCache.delete(firstKey);
+      }
+      dislikeCache.set(videoId, dislikes);
+    }
+    return dislikes;
+  } catch (_) {
+    return null;
+  }
+}
+
 browser.storage.local.get("ytb_settings").then((stored) => {
   if (stored && stored.ytb_settings) {
     currentSettings = Object.assign({}, currentSettings, stored.ytb_settings);
@@ -319,25 +348,29 @@ function sendToTargetTab(payload) {
   browser.tabs.query({ url: "*://*.youtube.com/*" }).then((tabs) => {
     if (!tabs || tabs.length === 0) return;
 
-    // Prefer exact targetUrl match first, then any watch/shorts tab when multiple GeckoSessions exist
+    const sendFallback = (excludeId) => {
+      const remaining = typeof excludeId === "number" ? tabs.filter((t) => t.id !== excludeId) : tabs;
+      const videoTab = remaining.find((t) => t.url && (t.url.includes("/watch") || t.url.includes("/shorts/")));
+      if (videoTab && typeof videoTab.id === "number") {
+        browser.tabs.sendMessage(videoTab.id, payload).catch(() => {});
+        return;
+      }
+      const activeTab = remaining.find((t) => t.active) || remaining[0];
+      if (activeTab && typeof activeTab.id === "number") {
+        browser.tabs.sendMessage(activeTab.id, payload).catch(() => {});
+      }
+    };
+
+    // Prefer exact targetUrl match first, with automatic fallback if tab closed/navigated
     if (targetUrl) {
       const exact = tabs.find((t) => t.url === targetUrl);
       if (exact && typeof exact.id === "number") {
-        browser.tabs.sendMessage(exact.id, payload).catch(() => {});
+        browser.tabs.sendMessage(exact.id, payload).catch(() => sendFallback(exact.id));
         return;
       }
     }
 
-    const videoTab = tabs.find((t) => t.url && (t.url.includes("/watch") || t.url.includes("/shorts/")));
-    if (videoTab && typeof videoTab.id === "number") {
-      browser.tabs.sendMessage(videoTab.id, payload).catch(() => {});
-      return;
-    }
-
-    const activeTab = tabs.find((t) => t.active) || tabs[0];
-    if (activeTab && typeof activeTab.id === "number") {
-      browser.tabs.sendMessage(activeTab.id, payload).catch(() => {});
-    }
+    sendFallback(null);
   }).catch(() => {});
 }
 
@@ -370,22 +403,29 @@ function connectNative() {
         sendToTargetTab(message);
       }
     } else if (message.type === "MEDIA_COMMAND") {
-      // Deliver play/pause/seek/next/prev to the exact target tab first, or watch/shorts tabs as fallback
+      // Deliver play/pause/seek/next/prev to the exact target tab first, with fallback to watch/shorts tabs
       browser.tabs.query({ url: "*://*.youtube.com/*" }).then((tabs) => {
         const list = tabs || [];
+        if (list.length === 0) return;
+
+        const deliverToFallbackTabs = (excludeId) => {
+          const candidates = typeof excludeId === "number" ? list.filter((t) => t.id !== excludeId) : list;
+          const videoTabs = candidates.filter((t) => t.url && (t.url.includes("/watch") || t.url.includes("/shorts/")));
+          const targets = videoTabs.length > 0 ? videoTabs : candidates;
+          for (const tab of targets) {
+            if (typeof tab.id === "number") {
+              browser.tabs.sendMessage(tab.id, message).catch(() => {});
+            }
+          }
+        };
+
         const targetUrl = message.targetUrl || null;
         const exact = targetUrl ? list.find((t) => t.url === targetUrl) : null;
         if (exact && typeof exact.id === "number") {
-          browser.tabs.sendMessage(exact.id, message).catch(() => {});
+          browser.tabs.sendMessage(exact.id, message).catch(() => deliverToFallbackTabs(exact.id));
           return;
         }
-        const videoTabs = list.filter((t) => t.url && (t.url.includes("/watch") || t.url.includes("/shorts/")));
-        const targets = videoTabs.length > 0 ? videoTabs : list;
-        for (const tab of targets) {
-          if (typeof tab.id === "number") {
-            browser.tabs.sendMessage(tab.id, message).catch(() => {});
-          }
-        }
+        deliverToFallbackTabs(null);
       }).catch(() => {});
     }
   });
@@ -422,18 +462,32 @@ browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "FETCH_DISLIKES" && message.videoId) {
+    fetchDislikeCount(message.videoId)
+      .then((dislikes) => sendResponse({ dislikes }))
+      .catch(() => sendResponse({ dislikes: null }));
+    return true;
+  }
+
   if (
-    (message.type === "VIDEO_STATE" ||
-      message.type === "REQUEST_MINI_PLAYER" ||
-      message.type === "SHARE_CONTENT" ||
-      message.type === "OPEN_SETTINGS" ||
-      message.type === "DEBUG_EVENT" ||
-      message.type === "DEBUG_STATS") &&
-    nativePort
+    message.type === "VIDEO_STATE" ||
+    message.type === "REQUEST_MINI_PLAYER" ||
+    message.type === "SHARE_CONTENT" ||
+    message.type === "OPEN_SETTINGS" ||
+    message.type === "DEBUG_EVENT" ||
+    message.type === "DEBUG_STATS"
   ) {
-    try {
-      nativePort.postMessage(message);
-    } catch (_) {}
+    if (!nativePort) {
+      connectNative();
+    }
+    if (nativePort) {
+      try {
+        nativePort.postMessage(message);
+      } catch (_) {
+        nativePort = null;
+        connectNative();
+      }
+    }
     return false;
   }
 

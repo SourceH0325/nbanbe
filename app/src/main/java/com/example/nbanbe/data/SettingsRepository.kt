@@ -5,12 +5,16 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "nbanbe_settings"
@@ -41,6 +45,18 @@ enum class RefreshRateMode(val key: String, val label: String, val targetHz: Flo
     }
 }
 
+enum class SponsorBlockCategory(val key: String, val label: String, val description: String) {
+    SPONSOR("sponsor", "유료 광고 (PPL)", "영상 속 협찬·제품 홍보 구간"),
+    SELFPROMO("selfpromo", "자체 홍보", "굿즈·멤버십·채널 홍보 구간"),
+    INTERACTION("interaction", "구독/좋아요 멘트", "구독·좋아요·알림 설정 요청"),
+    INTRO("intro", "인트로", "오프닝·무음·애니메이션 구간"),
+    OUTRO("outro", "아웃트로", "엔딩 크레딧·마무리 구간");
+
+    companion object {
+        val DEFAULT_KEYS: Set<String> = entries.map { it.key }.toSet()
+    }
+}
+
 data class BrowserSettings(
     // Granular Shorts visibility toggles (true = 표시, false = 숨김)
     val showShortsBottomBar: Boolean = false,
@@ -60,15 +76,21 @@ data class BrowserSettings(
     // Other YouTube UI toggles
     val hideComments: Boolean = false,
     val hideAiFeatures: Boolean = true,
+    val hidePopupsAndShopping: Boolean = true,
+    val returnYoutubeDislikeEnabled: Boolean = false,
     val debugOverlayEnabled: Boolean = false,
 
     // Display behavior
     val refreshRateMode: RefreshRateMode = RefreshRateMode.AUTO,
+    val fullscreenGesturesEnabled: Boolean = true,
 
     // Playback & Quality
     val preferredQuality: VideoQuality = VideoQuality.AUTO,
     val preferredShortsQuality: VideoQuality = VideoQuality.AUTO,
+    val defaultPlaybackSpeed: Float = 1.0f,
+    val loopSingleVideo: Boolean = false,
     val sponsorBlockEnabled: Boolean = true,
+    val sponsorBlockCategories: Set<String> = SponsorBlockCategory.DEFAULT_KEYS,
     val showEndScreenCards: Boolean = true,
     val backgroundPlayEnabled: Boolean = true,
     val autoPipEnabled: Boolean = true,
@@ -80,7 +102,11 @@ data class BrowserSettings(
     val installedAdBlockerName: String = "미설치",
     val installedAdBlockerVersion: String = "-",
     val lastAdBlockerUpdateMillis: Long = 0L,
-    val adBlockerStatusMessage: String = ""
+    val adBlockerStatusMessage: String = "",
+
+    // App update badge tracking
+    val lastAppUpdateCheckMillis: Long = 0L,
+    val availableAppUpdateVersion: String = ""
 )
 
 class SettingsRepository(private val context: Context) {
@@ -101,11 +127,17 @@ class SettingsRepository(private val context: Context) {
 
         val HIDE_COMMENTS = booleanPreferencesKey("hide_comments")
         val HIDE_AI = booleanPreferencesKey("hide_ai_features")
+        val HIDE_POPUPS_SHOPPING = booleanPreferencesKey("hide_popups_and_shopping")
+        val RETURN_YT_DISLIKE = booleanPreferencesKey("return_youtube_dislike_enabled")
         val DEBUG_OVERLAY = booleanPreferencesKey("debug_overlay_enabled")
         val REFRESH_RATE_MODE = stringPreferencesKey("refresh_rate_mode")
+        val FULLSCREEN_GESTURES = booleanPreferencesKey("fullscreen_gestures_enabled")
         val PREFERRED_QUALITY = stringPreferencesKey("preferred_quality")
         val PREFERRED_SHORTS_QUALITY = stringPreferencesKey("preferred_shorts_quality")
+        val DEFAULT_PLAYBACK_SPEED = floatPreferencesKey("default_playback_speed")
+        val LOOP_SINGLE_VIDEO = booleanPreferencesKey("loop_single_video")
         val SPONSOR_BLOCK = booleanPreferencesKey("sponsor_block_enabled")
+        val SPONSOR_BLOCK_CATEGORIES = stringSetPreferencesKey("sponsor_block_categories")
         val SHOW_END_SCREEN_CARDS = booleanPreferencesKey("show_end_screen_cards")
         val BACKGROUND_PLAY = booleanPreferencesKey("background_play_enabled")
         val AUTO_PIP = booleanPreferencesKey("auto_pip_enabled")
@@ -117,6 +149,9 @@ class SettingsRepository(private val context: Context) {
         val INSTALLED_ADBLOCKER_VERSION = stringPreferencesKey("installed_adblocker_version")
         val LAST_ADBLOCKER_UPDATE = longPreferencesKey("last_adblocker_update_millis")
         val ADBLOCKER_STATUS = stringPreferencesKey("adblocker_status_message")
+
+        val LAST_APP_UPDATE_CHECK = longPreferencesKey("last_app_update_check_millis")
+        val AVAILABLE_APP_UPDATE_VERSION = stringPreferencesKey("available_app_update_version")
     }
 
     val settingsFlow: Flow<BrowserSettings> = context.settingsDataStore.data.map { prefs ->
@@ -136,11 +171,17 @@ class SettingsRepository(private val context: Context) {
 
             hideComments = prefs[Keys.HIDE_COMMENTS] ?: false,
             hideAiFeatures = prefs[Keys.HIDE_AI] ?: true,
+            hidePopupsAndShopping = prefs[Keys.HIDE_POPUPS_SHOPPING] ?: true,
+            returnYoutubeDislikeEnabled = prefs[Keys.RETURN_YT_DISLIKE] ?: false,
             debugOverlayEnabled = prefs[Keys.DEBUG_OVERLAY] ?: false,
             refreshRateMode = RefreshRateMode.fromKey(prefs[Keys.REFRESH_RATE_MODE]),
+            fullscreenGesturesEnabled = prefs[Keys.FULLSCREEN_GESTURES] ?: true,
             preferredQuality = VideoQuality.fromJsKey(prefs[Keys.PREFERRED_QUALITY]),
             preferredShortsQuality = VideoQuality.fromJsKey(prefs[Keys.PREFERRED_SHORTS_QUALITY]),
+            defaultPlaybackSpeed = (prefs[Keys.DEFAULT_PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.5f),
+            loopSingleVideo = prefs[Keys.LOOP_SINGLE_VIDEO] ?: false,
             sponsorBlockEnabled = prefs[Keys.SPONSOR_BLOCK] ?: true,
+            sponsorBlockCategories = prefs[Keys.SPONSOR_BLOCK_CATEGORIES] ?: SponsorBlockCategory.DEFAULT_KEYS,
             showEndScreenCards = prefs[Keys.SHOW_END_SCREEN_CARDS] ?: true,
             backgroundPlayEnabled = prefs[Keys.BACKGROUND_PLAY] ?: true,
             autoPipEnabled = prefs[Keys.AUTO_PIP] ?: true,
@@ -150,7 +191,9 @@ class SettingsRepository(private val context: Context) {
             installedAdBlockerName = prefs[Keys.INSTALLED_ADBLOCKER_NAME] ?: "미설치",
             installedAdBlockerVersion = prefs[Keys.INSTALLED_ADBLOCKER_VERSION] ?: "-",
             lastAdBlockerUpdateMillis = prefs[Keys.LAST_ADBLOCKER_UPDATE] ?: 0L,
-            adBlockerStatusMessage = prefs[Keys.ADBLOCKER_STATUS] ?: ""
+            adBlockerStatusMessage = prefs[Keys.ADBLOCKER_STATUS] ?: "",
+            lastAppUpdateCheckMillis = prefs[Keys.LAST_APP_UPDATE_CHECK] ?: 0L,
+            availableAppUpdateVersion = prefs[Keys.AVAILABLE_APP_UPDATE_VERSION] ?: ""
         )
     }
 
@@ -212,8 +255,20 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.HIDE_AI] = enabled }
     }
 
+    suspend fun setHidePopupsAndShopping(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.HIDE_POPUPS_SHOPPING] = enabled }
+    }
+
+    suspend fun setReturnYoutubeDislikeEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.RETURN_YT_DISLIKE] = enabled }
+    }
+
     suspend fun setRefreshRateMode(mode: RefreshRateMode) {
         context.settingsDataStore.edit { it[Keys.REFRESH_RATE_MODE] = mode.key }
+    }
+
+    suspend fun setFullscreenGesturesEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.FULLSCREEN_GESTURES] = enabled }
     }
 
     suspend fun setPreferredQuality(quality: VideoQuality) {
@@ -224,8 +279,24 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.PREFERRED_SHORTS_QUALITY] = quality.jsKey }
     }
 
+    suspend fun setDefaultPlaybackSpeed(speed: Float) {
+        context.settingsDataStore.edit { it[Keys.DEFAULT_PLAYBACK_SPEED] = speed.coerceIn(0.5f, 2.5f) }
+    }
+
+    suspend fun setLoopSingleVideo(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LOOP_SINGLE_VIDEO] = enabled }
+    }
+
     suspend fun setSponsorBlockEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.SPONSOR_BLOCK] = enabled }
+    }
+
+    suspend fun toggleSponsorBlockCategory(categoryKey: String, enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.SPONSOR_BLOCK_CATEGORIES] ?: SponsorBlockCategory.DEFAULT_KEYS
+            val updated = if (enabled) current + categoryKey else current - categoryKey
+            prefs[Keys.SPONSOR_BLOCK_CATEGORIES] = updated
+        }
     }
 
     suspend fun setShowEndScreenCards(enabled: Boolean) {
@@ -269,4 +340,95 @@ class SettingsRepository(private val context: Context) {
             it[Keys.ADBLOCKER_STATUS] = statusMessage
         }
     }
+
+    suspend fun setAppUpdateCheckResult(checkedAtMillis: Long, availableVersion: String) {
+        context.settingsDataStore.edit {
+            it[Keys.LAST_APP_UPDATE_CHECK] = checkedAtMillis
+            it[Keys.AVAILABLE_APP_UPDATE_VERSION] = availableVersion
+        }
+    }
+
+    suspend fun exportSettingsJson(): String {
+        val s = getCurrentSettings()
+        val json = JSONObject().apply {
+            put("schemaVersion", 1)
+            put("showShortsBottomBar", s.showShortsBottomBar)
+            put("showShortsHome", s.showShortsHome)
+            put("showShortsSearch", s.showShortsSearch)
+            put("showShortsChannel", s.showShortsChannel)
+            put("showShortsSubscriptions", s.showShortsSubscriptions)
+            put("redirectShortsToWatch", s.redirectShortsToWatch)
+            put("autoNextShorts", s.autoNextShorts)
+            put("showPostsHome", s.showPostsHome)
+            put("showPostsSubscriptions", s.showPostsSubscriptions)
+            put("showPostsSearch", s.showPostsSearch)
+            put("showPostsChannel", s.showPostsChannel)
+            put("hideComments", s.hideComments)
+            put("hideAiFeatures", s.hideAiFeatures)
+            put("hidePopupsAndShopping", s.hidePopupsAndShopping)
+            put("returnYoutubeDislikeEnabled", s.returnYoutubeDislikeEnabled)
+            put("refreshRateMode", s.refreshRateMode.key)
+            put("fullscreenGesturesEnabled", s.fullscreenGesturesEnabled)
+            put("preferredQuality", s.preferredQuality.jsKey)
+            put("preferredShortsQuality", s.preferredShortsQuality.jsKey)
+            put("defaultPlaybackSpeed", s.defaultPlaybackSpeed.toDouble())
+            put("loopSingleVideo", s.loopSingleVideo)
+            put("sponsorBlockEnabled", s.sponsorBlockEnabled)
+            put("sponsorBlockCategories", JSONArray(s.sponsorBlockCategories.toList()))
+            put("showEndScreenCards", s.showEndScreenCards)
+            put("backgroundPlayEnabled", s.backgroundPlayEnabled)
+            put("autoPipEnabled", s.autoPipEnabled)
+            put("showAdVideos", s.showAdVideos)
+            put("showAdWaitBadge", s.showAdWaitBadge)
+        }
+        return json.toString(2)
+    }
+
+    suspend fun importSettingsJson(rawJson: String): Boolean = runCatching {
+        val json = JSONObject(rawJson)
+        val validCategories = SponsorBlockCategory.entries.map { it.key }.toSet()
+        val parsedCategories: Set<String>? = if (json.has("sponsorBlockCategories")) {
+            val arr = json.optJSONArray("sponsorBlockCategories")
+            if (arr != null) {
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        val key = arr.optString(i, "")
+                        if (key in validCategories) add(key)
+                    }
+                }
+            } else null
+        } else null
+
+        context.settingsDataStore.edit { prefs ->
+            if (json.has("showShortsBottomBar")) prefs[Keys.SHOW_SHORTS_BOTTOM_BAR] = json.optBoolean("showShortsBottomBar")
+            if (json.has("showShortsHome")) prefs[Keys.SHOW_SHORTS_HOME] = json.optBoolean("showShortsHome")
+            if (json.has("showShortsSearch")) prefs[Keys.SHOW_SHORTS_SEARCH] = json.optBoolean("showShortsSearch")
+            if (json.has("showShortsChannel")) prefs[Keys.SHOW_SHORTS_CHANNEL] = json.optBoolean("showShortsChannel")
+            if (json.has("showShortsSubscriptions")) prefs[Keys.SHOW_SHORTS_SUBSCRIPTIONS] = json.optBoolean("showShortsSubscriptions")
+            if (json.has("redirectShortsToWatch")) prefs[Keys.REDIRECT_SHORTS] = json.optBoolean("redirectShortsToWatch")
+            if (json.has("autoNextShorts")) prefs[Keys.AUTO_NEXT_SHORTS] = json.optBoolean("autoNextShorts")
+            if (json.has("showPostsHome")) prefs[Keys.SHOW_POSTS_HOME] = json.optBoolean("showPostsHome")
+            if (json.has("showPostsSubscriptions")) prefs[Keys.SHOW_POSTS_SUBSCRIPTIONS] = json.optBoolean("showPostsSubscriptions")
+            if (json.has("showPostsSearch")) prefs[Keys.SHOW_POSTS_SEARCH] = json.optBoolean("showPostsSearch")
+            if (json.has("showPostsChannel")) prefs[Keys.SHOW_POSTS_CHANNEL] = json.optBoolean("showPostsChannel")
+            if (json.has("hideComments")) prefs[Keys.HIDE_COMMENTS] = json.optBoolean("hideComments")
+            if (json.has("hideAiFeatures")) prefs[Keys.HIDE_AI] = json.optBoolean("hideAiFeatures")
+            if (json.has("hidePopupsAndShopping")) prefs[Keys.HIDE_POPUPS_SHOPPING] = json.optBoolean("hidePopupsAndShopping")
+            if (json.has("returnYoutubeDislikeEnabled")) prefs[Keys.RETURN_YT_DISLIKE] = json.optBoolean("returnYoutubeDislikeEnabled")
+            if (json.has("refreshRateMode")) prefs[Keys.REFRESH_RATE_MODE] = RefreshRateMode.fromKey(json.optString("refreshRateMode")).key
+            if (json.has("fullscreenGesturesEnabled")) prefs[Keys.FULLSCREEN_GESTURES] = json.optBoolean("fullscreenGesturesEnabled")
+            if (json.has("preferredQuality")) prefs[Keys.PREFERRED_QUALITY] = VideoQuality.fromJsKey(json.optString("preferredQuality")).jsKey
+            if (json.has("preferredShortsQuality")) prefs[Keys.PREFERRED_SHORTS_QUALITY] = VideoQuality.fromJsKey(json.optString("preferredShortsQuality")).jsKey
+            if (json.has("defaultPlaybackSpeed")) prefs[Keys.DEFAULT_PLAYBACK_SPEED] = json.optDouble("defaultPlaybackSpeed", 1.0).toFloat().coerceIn(0.5f, 2.5f)
+            if (json.has("loopSingleVideo")) prefs[Keys.LOOP_SINGLE_VIDEO] = json.optBoolean("loopSingleVideo")
+            if (json.has("sponsorBlockEnabled")) prefs[Keys.SPONSOR_BLOCK] = json.optBoolean("sponsorBlockEnabled")
+            if (parsedCategories != null) prefs[Keys.SPONSOR_BLOCK_CATEGORIES] = parsedCategories
+            if (json.has("showEndScreenCards")) prefs[Keys.SHOW_END_SCREEN_CARDS] = json.optBoolean("showEndScreenCards")
+            if (json.has("backgroundPlayEnabled")) prefs[Keys.BACKGROUND_PLAY] = json.optBoolean("backgroundPlayEnabled")
+            if (json.has("autoPipEnabled")) prefs[Keys.AUTO_PIP] = json.optBoolean("autoPipEnabled")
+            if (json.has("showAdVideos")) prefs[Keys.SHOW_AD_VIDEOS] = json.optBoolean("showAdVideos")
+            if (json.has("showAdWaitBadge")) prefs[Keys.SHOW_AD_WAIT_BADGE] = json.optBoolean("showAdWaitBadge")
+        }
+        true
+    }.getOrDefault(false)
 }

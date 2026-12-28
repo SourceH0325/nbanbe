@@ -87,7 +87,8 @@ android {
             buildConfigField("String", "ACTIVE_VERSION", "\"${escapeBuildConfig(appDebugVersion)}\"")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             buildConfigField("String", "BUILD_CHANNEL", "\"Release\"")
             buildConfigField("String", "ACTIVE_VERSION", "\"${escapeBuildConfig(appReleaseVersion)}\"")

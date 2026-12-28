@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "nbanbe YouTube Customizer",
-  "version": "1.9.65",
+  "version": "1.9.67",
   "description": "YouTube UI customization, quality pinning, and background playback helper for nbanbe.",
   "browser_specific_settings": {
     "gecko": {
@@ -17,7 +17,8 @@
     "webRequestBlocking",
     "webRequestFilterResponse",
     "*://*.youtube.com/*",
-    "https://sponsor.ajay.app/*"
+    "https://sponsor.ajay.app/*",
+    "https://returnyoutubedislikeapi.com/*"
   ],
   "background": {
     "scripts": ["background.js"]

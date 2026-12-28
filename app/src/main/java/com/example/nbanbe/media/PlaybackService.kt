@@ -16,6 +16,8 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -56,6 +58,11 @@ class PlaybackService : Service() {
 
         private const val CUSTOM_ACTION_REWIND_10 = "com.example.nbanbe.custom.REWIND_10"
         private const val CUSTOM_ACTION_FORWARD_30 = "com.example.nbanbe.custom.FORWARD_30"
+        private const val WAKELOCK_TIMEOUT_MS = 3L * 60L * 60L * 1000L // 3 hours safety cap
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
 
         private val sharedHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
@@ -82,9 +89,15 @@ class PlaybackService : Service() {
     private lateinit var engineManager: GeckoEngineManager
     private lateinit var mediaSession: MediaSessionCompat
     private lateinit var notificationManager: NotificationManager
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private var cachedArtworkVideoId: String = ""
     private var cachedArtworkBitmap: Bitmap? = null
+    private var lastMetadataKey: String = ""
+    private var lastNotificationKey: String = ""
+    private var lastPlaybackPlaying: Boolean? = null
+    private var lastPlaybackPositionMs: Long = -1L
+    private var lastPlaybackUpdateElapsedMs: Long = 0L
 
     private var noisyReceiverRegistered = false
     private val noisyAudioReceiver = object : BroadcastReceiver() {
@@ -97,9 +110,16 @@ class PlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         val app = application as NbanbeApplication
         engineManager = app.geckoEngineManager
         notificationManager = getSystemService(NotificationManager::class.java)
+        val pm = getSystemService(PowerManager::class.java)
+        wakeLock = runCatching {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nbanbe:MediaPlaybackLock")?.apply {
+                setReferenceCounted(false)
+            }
+        }.getOrNull()
 
         createNotificationChannel()
         initMediaSession()
@@ -110,15 +130,16 @@ class PlaybackService : Service() {
                 if (state.videoId.isNotBlank() && state.videoId != cachedArtworkVideoId) {
                     loadArtworkForVideo(state.videoId)
                 }
+                syncWakeLock(state.isPlaying)
                 updateMediaSessionAndNotification(state)
-                if (!state.isActive && !state.isPlaying) {
+                if (!state.isActive && !state.isPlaying && !engineManager.isInPipMode) {
                     // Debounce stopSelf so brief onDeactivated -> onActivated gaps during
                     // background auto-next track transitions don't kill the foreground service.
                     if (pendingStopJob == null || pendingStopJob?.isActive != true) {
                         pendingStopJob = serviceScope.launch {
-                            delay(2500L)
+                            delay(5000L)
                             val latest = engineManager.mediaState.value
-                            if (!latest.isActive && !latest.isPlaying) {
+                            if (!latest.isActive && !latest.isPlaying && !engineManager.isInPipMode) {
                                 stopForeground(STOP_FOREGROUND_REMOVE)
                                 stopSelf()
                             }
@@ -133,20 +154,7 @@ class PlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_PLAY_PAUSE -> engineManager.togglePlayPause()
-            ACTION_REWIND_10 -> engineManager.seekBy(-10.0)
-            ACTION_FORWARD_30 -> engineManager.seekBy(30.0)
-            ACTION_PREVIOUS -> engineManager.skipToPrevious()
-            ACTION_NEXT -> engineManager.skipToNext()
-            ACTION_STOP -> {
-                engineManager.pause()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return START_NOT_STICKY
-            }
-        }
-
+        // Always satisfy Android 12+ foreground service start contract before processing actions
         val currentState = engineManager.mediaState.value
         val notification = buildNotification(currentState)
         val startedForeground = runCatching {
@@ -162,12 +170,32 @@ class PlaybackService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+
+        when (intent?.action) {
+            ACTION_PLAY_PAUSE -> {
+                engineManager.keepPlaybackSessionActive()
+                engineManager.togglePlayPause()
+            }
+            ACTION_REWIND_10 -> engineManager.seekBy(-10.0)
+            ACTION_FORWARD_30 -> engineManager.seekBy(30.0)
+            ACTION_PREVIOUS -> engineManager.skipToPrevious()
+            ACTION_NEXT -> engineManager.skipToNext()
+            ACTION_STOP -> {
+                engineManager.pause()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+        }
+
         return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        isRunning = false
+        syncWakeLock(false)
         if (noisyReceiverRegistered) {
             runCatching { unregisterReceiver(noisyAudioReceiver) }
             noisyReceiverRegistered = false
@@ -176,6 +204,19 @@ class PlaybackService : Service() {
         mediaSession.release()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun syncWakeLock(shouldHold: Boolean) {
+        val lock = wakeLock ?: return
+        runCatching {
+            if (shouldHold) {
+                if (!lock.isHeld) {
+                    lock.acquire(WAKELOCK_TIMEOUT_MS)
+                }
+            } else if (lock.isHeld) {
+                lock.release()
+            }
+        }
     }
 
     private fun initMediaSession() {
@@ -263,53 +304,83 @@ class PlaybackService : Service() {
     }
 
     private fun updateMediaSessionAndNotification(state: MediaPlaybackState) {
-        val metaBuilder = MediaMetadataCompat.Builder()
-            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, state.title.ifBlank { "YouTube" })
-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, state.artist.ifBlank { "nbanbe" })
-            .putLong(
-                MediaMetadataCompat.METADATA_KEY_DURATION,
-                (state.durationSeconds * 1000.0).toLong().coerceAtLeast(0L)
-            )
+        val title = state.title.ifBlank { "YouTube" }
+        val artist = state.artist.ifBlank { "nbanbe" }
+        val durationMs = (state.durationSeconds * 1000.0).toLong().coerceAtLeast(0L)
+        val positionMs = (state.positionSeconds * 1000.0).toLong().coerceAtLeast(0L)
+        val hasArt = cachedArtworkBitmap != null
 
-        cachedArtworkBitmap?.let { bmp ->
-            metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bmp)
-            metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, bmp)
+        val metadataKey = "$title|$artist|$durationMs|$cachedArtworkVideoId|$hasArt"
+        if (metadataKey != lastMetadataKey) {
+            lastMetadataKey = metadataKey
+            val metaBuilder = MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
+
+            cachedArtworkBitmap?.let { bmp ->
+                metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bmp)
+                metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, bmp)
+            }
+            mediaSession.setMetadata(metaBuilder.build())
         }
-        mediaSession.setMetadata(metaBuilder.build())
 
-        val rewind10Custom = PlaybackStateCompat.CustomAction.Builder(
-            CUSTOM_ACTION_REWIND_10,
-            "10초 뒤로",
-            R.drawable.ic_replay_10
-        ).build()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val stateChanged = lastPlaybackPlaying != state.isPlaying
+        val expectedPosMs = if (lastPlaybackPlaying == true && lastPlaybackPositionMs >= 0L) {
+            lastPlaybackPositionMs + (nowElapsed - lastPlaybackUpdateElapsedMs)
+        } else {
+            lastPlaybackPositionMs
+        }
+        val positionDrifted = lastPlaybackPositionMs < 0L || kotlin.math.abs(positionMs - expectedPosMs) > 1500L
+        val periodicSyncDue = (nowElapsed - lastPlaybackUpdateElapsedMs) >= 5000L
 
-        val forward30Custom = PlaybackStateCompat.CustomAction.Builder(
-            CUSTOM_ACTION_FORWARD_30,
-            "30초 앞으로",
-            R.drawable.ic_forward_30
-        ).build()
+        if (stateChanged || positionDrifted || periodicSyncDue) {
+            lastPlaybackPlaying = state.isPlaying
+            lastPlaybackPositionMs = positionMs
+            lastPlaybackUpdateElapsedMs = nowElapsed
 
-        val playbackState = PlaybackStateCompat.Builder()
-            .setActions(
-                PlaybackStateCompat.ACTION_PLAY or
-                    PlaybackStateCompat.ACTION_PAUSE or
-                    PlaybackStateCompat.ACTION_PLAY_PAUSE or
-                    PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
-                    PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
-                    PlaybackStateCompat.ACTION_SEEK_TO or
-                    PlaybackStateCompat.ACTION_STOP
-            )
-            .addCustomAction(rewind10Custom)
-            .addCustomAction(forward30Custom)
-            .setState(
-                if (state.isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
-                (state.positionSeconds * 1000.0).toLong().coerceAtLeast(0L),
-                if (state.isPlaying) 1.0f else 0.0f
-            )
-            .build()
-        mediaSession.setPlaybackState(playbackState)
+            val rewind10Custom = PlaybackStateCompat.CustomAction.Builder(
+                CUSTOM_ACTION_REWIND_10,
+                "10초 뒤로",
+                R.drawable.ic_replay_10
+            ).build()
 
-        notificationManager.notify(NOTIFICATION_ID, buildNotification(state))
+            val forward30Custom = PlaybackStateCompat.CustomAction.Builder(
+                CUSTOM_ACTION_FORWARD_30,
+                "30초 앞으로",
+                R.drawable.ic_forward_30
+            ).build()
+
+            val playbackState = PlaybackStateCompat.Builder()
+                .setActions(
+                    PlaybackStateCompat.ACTION_PLAY or
+                        PlaybackStateCompat.ACTION_PAUSE or
+                        PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                        PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+                        PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+                        PlaybackStateCompat.ACTION_SEEK_TO or
+                        PlaybackStateCompat.ACTION_STOP
+                )
+                .addCustomAction(rewind10Custom)
+                .addCustomAction(forward30Custom)
+                .setState(
+                    if (state.isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
+                    positionMs,
+                    if (state.isPlaying) 1.0f else 0.0f,
+                    nowElapsed
+                )
+                .build()
+            mediaSession.setPlaybackState(playbackState)
+        }
+
+        // Only repost the Notification when visible fields (title/artist/isPlaying/artwork) change.
+        // Reposting with a large bitmap on every 1s position tick triggers Android notification rate-limiting.
+        val notificationKey = "$title|$artist|${state.isPlaying}|$cachedArtworkVideoId|$hasArt"
+        if (notificationKey != lastNotificationKey) {
+            lastNotificationKey = notificationKey
+            notificationManager.notify(NOTIFICATION_ID, buildNotification(state))
+        }
     }
 
     private fun buildNotification(state: MediaPlaybackState): Notification {
@@ -378,12 +449,21 @@ class PlaybackService : Service() {
         val intent = Intent(this, PlaybackService::class.java).apply {
             this.action = action
         }
-        return PendingIntent.getService(
-            this,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                this,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            PendingIntent.getService(
+                this,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
     }
 
     private fun createNotificationChannel() {

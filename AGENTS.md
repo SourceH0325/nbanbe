@@ -45,6 +45,7 @@
 ### C. 성능 & 배포 규칙
 8. **디버그 제로 오버헤드**: `debugOverlayEnabled == false`일 때 네이티브 로그 수집(`appendDebugLog`)과 JS 텔레메트리(`DEBUG_EVENT`, `DEBUG_STATS`)는 실행하지 않는다.
 9. **버전 단일 관리**: 앱 버전과 GitHub 링크는 `app/build.gradle.kts`에 하드코딩하지 않고 루트의 `version-info.json`에서만 수정한다.
+10. **자동 APK/Gradle 빌드 금지 (정적 하네스 전용)**: 사용자가 명시적으로 빌드를 요청하지 않는 한, 에이전트는 Debug/Release APK 빌드(`assembleDebug`, `assembleRelease`, `build_release.bat`, 전체 `verify_harness.bat`)를 임의로 실행하지 않는다. 사용자가 직접 빌드하므로 에이전트는 **정적 하네스 검사(`verify_harness.bat --static-only` / `scripts/verify_harness.ps1 -StaticOnly`)와 JS 문법 검사(`node --check`)까지만** 실행한다.
 
 ---
 
@@ -56,5 +57,6 @@
    - `SettingsScreen.kt` + `MainActivity.kt` (UI 바인딩)
    - `GeckoEngineManager.kt` (`pushSettingsToExtension`)
    - `background.js` + `content.js` (`DEFAULT_SETTINGS` + 동작 로직) + `manifest.json` 버전 증가
-3. **자동 검증 실행**: 작업 완료 후 루트에서 `verify_harness.bat`을 실행해 정적 규칙 검사 + 디버그 빌드를 통과시킨다.
-4. **배포 빌드**: 실기기 배포 시 `build_release.bat`으로 `dist/` 폴더에 버전별 APK를 생성한다.
+3. **정적 하네스 검증만 실행**: 작업 완료 후 루트에서 `verify_harness.bat --static-only` (또는 `scripts/verify_harness.ps1 -StaticOnly`)와 JS 문법 검사(`node --check`)만 실행한다. Debug/Release Gradle 빌드는 사용자가 직접 수행하므로 자동 실행하지 않는다.
+4. **배포 빌드 (사용자 직접 실행)**: 사용자가 실기기 배포 시 직접 `build_release.bat` 또는 Gradle 빌드를 실행한다.
+5. **릴리즈 노트 작성**: GitHub 릴리즈 업데이트 노트를 작성할 때는 반드시 `docs/templates/RELEASE_NOTE_TEMPLATE.md` 템플릿을 따른다 (아이콘/이모지 미사용, 모던 타이포그래피 스타일).

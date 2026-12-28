@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
@@ -61,6 +62,7 @@ data class BrowserNavigationState(
 enum class DebugLogLevel { INFO, STAGE, WARN, ERROR }
 
 data class DebugLogEntry(
+    val id: Long,
     val timestampMillis: Long,
     val elapsedMs: Long?,
     val level: DebugLogLevel,
@@ -173,6 +175,18 @@ class GeckoEngineManager(
     private var lastGoBackAtMs: Long = 0L
     @Volatile
     private var isDebugOverlayEnabled: Boolean = false
+    private var nextDebugLogId: Long = 1L
+    @Volatile
+    var isInPipMode: Boolean = false
+    @Volatile
+    var userPauseGeneration: Long = 0L
+        private set
+    @Volatile
+    private var isBackgroundModeActive: Boolean = false
+    @Volatile
+    private var isVideoOnlyModeActive: Boolean = false
+    @Volatile
+    private var videoOnlyTargetUrl: String? = null
 
     var onShareRequested: ((title: String, url: String) -> Unit)? = null
     var onOpenSettingsRequested: (() -> Unit)? = null
@@ -251,6 +265,7 @@ class GeckoEngineManager(
     ) {
         if (!isDebugOverlayEnabled) return
         val entry = DebugLogEntry(
+            id = nextDebugLogId++,
             timestampMillis = System.currentTimeMillis(),
             elapsedMs = elapsedMs,
             level = level,
@@ -295,15 +310,17 @@ class GeckoEngineManager(
         installBuiltInCustomizer()
         observeSettingsForExtension()
 
-        // Start loading YouTube immediately before deferring background extension checks
+        // Start loading YouTube immediately before running ad-blocker check.
         primary.loadUri(initialUrl?.takeIf { it.isNotBlank() } ?: DEFAULT_YOUTUBE_URL)
 
-        // Defer ad-blocker remote version check well past first video load so cold start runs at full speed
-        mainHandler.postDelayed({
-            scope.launch {
-                ensureAdBlockerInstalled(forceCheck = false)
-            }
-        }, 25000L)
+        // First-run users (no ad-blocker installed yet) get immediate installation within 1.5s;
+        // existing installations defer remote update check 25s so cold start runs at full speed.
+        scope.launch {
+            val current = settingsRepository.getCurrentSettings()
+            val delayMs = if (current.installedAdBlockerId.isBlank()) 1500L else 25000L
+            delay(delayMs)
+            ensureAdBlockerInstalled(forceCheck = false)
+        }
     }
 
     private fun registerExtensionPromptDelegate() {
@@ -452,14 +469,15 @@ class GeckoEngineManager(
             )
 
             if (wasPlaying) {
+                val resumeGen = userPauseGeneration
                 mainHandler.postDelayed({
-                    if (miniPlayerSession === playingSession) {
+                    if (miniPlayerSession === playingSession && userPauseGeneration == resumeGen) {
                         playingSession.setActive(true)
                         play()
                     }
                 }, 150L)
                 mainHandler.postDelayed({
-                    if (miniPlayerSession === playingSession) {
+                    if (miniPlayerSession === playingSession && userPauseGeneration == resumeGen) {
                         playingSession.setActive(true)
                         if (!_mediaState.value.isPlaying) {
                             play()
@@ -467,7 +485,7 @@ class GeckoEngineManager(
                     }
                 }, 500L)
                 mainHandler.postDelayed({
-                    if (miniPlayerSession === playingSession) {
+                    if (miniPlayerSession === playingSession && userPauseGeneration == resumeGen) {
                         playingSession.setActive(true)
                         if (!_mediaState.value.isPlaying) {
                             play()
@@ -526,9 +544,12 @@ class GeckoEngineManager(
             oldBrowse?.close()
 
             if (wasPlaying) {
+                val resumeGen = userPauseGeneration
                 mainHandler.postDelayed({
-                    mini.setActive(true)
-                    play()
+                    if (mainSession === mini && userPauseGeneration == resumeGen) {
+                        mini.setActive(true)
+                        play()
+                    }
                 }, 200L)
             }
         }
@@ -596,10 +617,12 @@ class GeckoEngineManager(
         resumeIfPlaying: Boolean,
         targetUrl: String? = miniWatchUrl ?: _navigationState.value.currentUrl
     ) {
-        mainHandler.post {
+        isVideoOnlyModeActive = enabled
+        videoOnlyTargetUrl = if (enabled) targetUrl else null
+        runOnMain {
             mainSession?.setActive(true)
             miniPlayerSession?.setActive(true)
-            val port = customizerPort ?: return@post
+            val port = customizerPort ?: return@runOnMain
             try {
                 val payload = JSONObject().apply {
                     put("type", "SET_VIDEO_ONLY_MODE")
@@ -617,6 +640,7 @@ class GeckoEngineManager(
     }
 
     fun setBackgroundMode(enabled: Boolean, resumeIfPlaying: Boolean) {
+        isBackgroundModeActive = enabled
         runOnMain {
             if (enabled) {
                 keepPlaybackSessionActive()
@@ -647,15 +671,20 @@ class GeckoEngineManager(
     }
 
     fun pause() {
+        userPauseGeneration++
         runOnMain {
             // Send explicit pause to yt_customizer FIRST so it bypasses the PiP/MiniPlayer auto-pause guard,
-            // and also invoke GeckoView MediaSession pause as a fallback if port delivery lags.
-            sendMediaCommandToExtension("pause")
-            mainHandler.postDelayed({
-                if (_mediaState.value.isPlaying) {
-                    activeGeckoMediaSession?.pause()
-                }
-            }, 60L)
+            // and invoke GeckoView MediaSession pause immediately if port is unavailable or as fallback after 80ms.
+            val sent = sendMediaCommandToExtension("pause")
+            if (!sent) {
+                activeGeckoMediaSession?.pause()
+            } else {
+                mainHandler.postDelayed({
+                    if (_mediaState.value.isPlaying) {
+                        activeGeckoMediaSession?.pause()
+                    }
+                }, 80L)
+            }
         }
     }
 
@@ -664,10 +693,10 @@ class GeckoEngineManager(
     }
 
     fun seekBy(deltaSeconds: Double) {
-        mainHandler.post {
-            if (customizerPort != null) {
-                sendMediaCommandToExtension("seekBy", JSONObject().put("deltaSeconds", deltaSeconds))
-            } else {
+        runOnMain {
+            keepPlaybackSessionActive()
+            val sent = sendMediaCommandToExtension("seekBy", JSONObject().put("deltaSeconds", deltaSeconds))
+            if (!sent) {
                 val ms = activeGeckoMediaSession
                 if (ms != null) {
                     if (deltaSeconds >= 0) ms.seekForward() else ms.seekBackward()
@@ -677,37 +706,35 @@ class GeckoEngineManager(
     }
 
     fun seekTo(positionSeconds: Double) {
-        mainHandler.post {
-            if (customizerPort != null) {
-                sendMediaCommandToExtension("seekTo", JSONObject().put("positionSeconds", positionSeconds))
-            } else {
+        runOnMain {
+            keepPlaybackSessionActive()
+            val sent = sendMediaCommandToExtension("seekTo", JSONObject().put("positionSeconds", positionSeconds))
+            if (!sent) {
                 activeGeckoMediaSession?.seekTo(positionSeconds, false)
             }
         }
     }
 
     fun skipToNext() {
-        mainHandler.post {
-            if (customizerPort != null) {
-                sendMediaCommandToExtension("next")
-            } else {
+        runOnMain {
+            keepPlaybackSessionActive()
+            if (!sendMediaCommandToExtension("next")) {
                 activeGeckoMediaSession?.nextTrack()
             }
         }
     }
 
     fun skipToPrevious() {
-        mainHandler.post {
-            if (customizerPort != null) {
-                sendMediaCommandToExtension("previous")
-            } else {
+        runOnMain {
+            keepPlaybackSessionActive()
+            if (!sendMediaCommandToExtension("previous")) {
                 activeGeckoMediaSession?.previousTrack()
             }
         }
     }
 
-    private fun sendMediaCommandToExtension(command: String, extras: JSONObject? = null) {
-        val port = customizerPort ?: return
+    private fun sendMediaCommandToExtension(command: String, extras: JSONObject? = null): Boolean {
+        val port = customizerPort ?: return false
         val payload = extras ?: JSONObject()
         payload.put("type", "MEDIA_COMMAND")
         payload.put("command", command)
@@ -715,10 +742,25 @@ class GeckoEngineManager(
         if (target.isNotBlank()) {
             payload.put("targetUrl", target)
         }
-        try {
+        return try {
             port.postMessage(payload)
+            true
         } catch (e: Exception) {
             Log.w(TAG, "Failed to post media command to extension", e)
+            false
+        }
+    }
+
+    private fun resyncActiveModesToExtension() {
+        if (isBackgroundModeActive) {
+            setBackgroundMode(enabled = true, resumeIfPlaying = false)
+        }
+        if (isVideoOnlyModeActive) {
+            setVideoOnlyMode(
+                enabled = true,
+                resumeIfPlaying = false,
+                targetUrl = videoOnlyTargetUrl ?: miniWatchUrl ?: _navigationState.value.currentUrl
+            )
         }
     }
 
@@ -748,6 +790,7 @@ class GeckoEngineManager(
                 "READY" -> {
                     scope.launch {
                         pushSettingsToExtension(settingsRepository.getCurrentSettings())
+                        resyncActiveModesToExtension()
                     }
                 }
                 "REQUEST_MINI_PLAYER" -> {
@@ -771,6 +814,7 @@ class GeckoEngineManager(
                     }
                 }
                 "DEBUG_EVENT" -> {
+                    if (!isDebugOverlayEnabled) return
                     val levelStr = json.optString("level", "INFO")
                     val level = when (levelStr.uppercase()) {
                         "STAGE" -> DebugLogLevel.STAGE
@@ -822,6 +866,7 @@ class GeckoEngineManager(
                     }
                 }
                 "DEBUG_STATS" -> {
+                    if (!isDebugOverlayEnabled) return
                     val videoId = json.optString("videoId", "")
                     val resolution = json.optString("resolution", "-")
                     val readyState = json.optInt("readyState", 0)
@@ -862,7 +907,7 @@ class GeckoEngineManager(
                         current.copy(
                             isWatchPage = isWatch || isShorts || (miniPlayerSession != null),
                             isShortsPage = isShorts,
-                            isPlaying = if (activeGeckoMediaSession == null) isPlaying else current.isPlaying,
+                            isPlaying = if (isWatch || isShorts) isPlaying else current.isPlaying,
                             isActive = current.isActive || ((isWatch || isShorts) && isPlaying),
                             title = if (title.isNotBlank() && (current.title == "YouTube" || isNewVideo)) title else current.title,
                             artist = if (isNewVideo) "" else current.artist,
@@ -896,6 +941,7 @@ class GeckoEngineManager(
             port.setDelegate(customizerPortDelegate)
             scope.launch {
                 pushSettingsToExtension(settingsRepository.getCurrentSettings())
+                resyncActiveModesToExtension()
             }
         }
     }
@@ -972,14 +1018,20 @@ class GeckoEngineManager(
             put("showPostsChannel", settings.showPostsChannel)
             put("hideComments", settings.hideComments)
             put("hideAiFeatures", settings.hideAiFeatures)
+            put("hidePopupsAndShopping", settings.hidePopupsAndShopping)
+            put("returnYoutubeDislikeEnabled", settings.returnYoutubeDislikeEnabled)
             put("debugOverlayEnabled", settings.debugOverlayEnabled)
             put("preferredQuality", settings.preferredQuality.jsKey)
             put("preferredShortsQuality", settings.preferredShortsQuality.jsKey)
+            put("defaultPlaybackSpeed", settings.defaultPlaybackSpeed.toDouble())
+            put("loopSingleVideo", settings.loopSingleVideo)
             put("sponsorBlockEnabled", settings.sponsorBlockEnabled)
+            put("sponsorBlockCategories", JSONArray(settings.sponsorBlockCategories.toList()))
             put("showEndScreenCards", settings.showEndScreenCards)
             put("backgroundPlayEnabled", settings.backgroundPlayEnabled)
             put("showAdVideos", settings.showAdVideos)
             put("showAdWaitBadge", settings.showAdWaitBadge)
+            put("hasAppUpdate", settings.availableAppUpdateVersion.isNotBlank())
         }
         val envelope = JSONObject().apply {
             put("type", "UPDATE_SETTINGS")
@@ -1530,13 +1582,39 @@ class GeckoEngineManager(
                 lastCrashRecoveryAtMs = now
                 consecutiveCrashRecoveries++
                 dismissActivePrompt()
-                val restoreUrl = _navigationState.value.currentUrl.ifBlank { DEFAULT_YOUTUBE_URL }
+                activeGeckoMediaSession = null
+                val wasPlayingBeforeCrash = wasRecentlyPlaying(4000L)
+                val baseRestoreUrl = _navigationState.value.currentUrl.ifBlank { DEFAULT_YOUTUBE_URL }
+                val resumeSec = _mediaState.value.positionSeconds.toInt()
+                val restoreUrl = if (
+                    baseRestoreUrl.contains("/watch") &&
+                    resumeSec >= 5 &&
+                    !baseRestoreUrl.contains("&t=") &&
+                    !baseRestoreUrl.contains("?t=")
+                ) {
+                    val sep = if (baseRestoreUrl.contains("?")) "&" else "?"
+                    "${baseRestoreUrl}${sep}t=${resumeSec}s"
+                } else {
+                    baseRestoreUrl
+                }
                 runCatching {
                     if (!session.isOpen) {
                         session.open(runtime)
                     }
                     session.setActive(true)
                     session.loadUri(restoreUrl)
+                    if (isBackgroundModeActive || isVideoOnlyModeActive) {
+                        val resumeGen = userPauseGeneration
+                        mainHandler.postDelayed({
+                            if (mainSession === session) {
+                                session.setActive(true)
+                                resyncActiveModesToExtension()
+                                if (wasPlayingBeforeCrash && userPauseGeneration == resumeGen) {
+                                    play()
+                                }
+                            }
+                        }, 1200L)
+                    }
                 }.onFailure { err ->
                     Log.e(TAG, "Failed to recover crashed mainSession", err)
                 }

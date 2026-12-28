@@ -6,14 +6,18 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Rational
+import android.view.MotionEvent
 import android.view.OrientationEventListener
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -27,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
@@ -35,16 +40,28 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import com.example.nbanbe.data.AppUpdateChecker
 import com.example.nbanbe.data.BrowserSettings
 import com.example.nbanbe.data.RefreshRateMode
 import com.example.nbanbe.data.SettingsRepository
+import com.example.nbanbe.data.UpdateCheckResult
 import com.example.nbanbe.engine.GeckoEngineManager
+import com.example.nbanbe.engine.MediaPlaybackState
 import com.example.nbanbe.media.PlaybackService
 import com.example.nbanbe.ui.BrowserScreen
+import com.example.nbanbe.ui.FullscreenGestureHudState
+import com.example.nbanbe.ui.FullscreenGestureKind
 import com.example.nbanbe.ui.SettingsScreen
 import com.example.nbanbe.ui.WebPromptDialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
@@ -54,11 +71,63 @@ class MainActivity : ComponentActivity() {
     private var isInPipModeState by mutableStateOf(false)
     private var showSettingsState by mutableStateOf(false)
     private var isImmersiveFullscreen by mutableStateOf(false)
+    private var fullscreenGestureHudState by mutableStateOf<FullscreenGestureHudState?>(null)
+    private var backupStatusMessage by mutableStateOf("")
     private var currentSettings: BrowserSettings = BrowserSettings()
     private var fullscreenEnteredAtMs: Long = 0L
     private var portraitExitListener: OrientationEventListener? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingPortraitExit: Runnable? = null
+    private var hideGestureHudRunnable: Runnable? = null
+    private val pipTransitionRunnables = mutableListOf<Runnable>()
+    private var pendingPauseKeepAlive: Runnable? = null
+
+    // Fullscreen left=brightness / right=volume swipe gesture state
+    private enum class SwipeTrackMode { NONE, IGNORED, BRIGHTNESS, VOLUME }
+    private var swipeTrackMode = SwipeTrackMode.NONE
+    private var swipeDownX = 0f
+    private var swipeDownY = 0f
+    private var swipeStartBrightness = 0.5f
+    private var swipeStartVolumeFloat = 0f
+    private var touchSlopPx = 24f
+
+    private val audioManager: AudioManager by lazy {
+        getSystemService(AudioManager::class.java)
+    }
+
+    private val exportSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val ok = runCatching {
+                val json = settingsRepository.exportSettingsJson()
+                withContext(Dispatchers.IO) {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    } ?: error("Cannot open output stream")
+                }
+                true
+            }.getOrDefault(false)
+            backupStatusMessage = if (ok) "설정을 파일로 백업했습니다." else "설정 백업에 실패했습니다."
+        }
+    }
+
+    private val importSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val ok = runCatching {
+                val raw = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: error("Cannot open input stream")
+                }
+                settingsRepository.importSettingsJson(raw)
+            }.getOrDefault(false)
+            backupStatusMessage = if (ok) "백업 파일에서 설정을 복원했습니다." else "올바른 설정 파일이 아닙니다."
+        }
+    }
     private val pipKeepAliveRunnable = object : Runnable {
         override fun run() {
             if (isInPictureInPictureMode) {
@@ -66,6 +135,24 @@ class MainActivity : ComponentActivity() {
                 mainHandler.postDelayed(this, 3000L)
             }
         }
+    }
+
+    private fun cancelPipTransitionRunnables() {
+        for (r in pipTransitionRunnables) {
+            mainHandler.removeCallbacks(r)
+        }
+        pipTransitionRunnables.clear()
+    }
+
+    private fun postPipTransitionDelayed(delayMs: Long, block: () -> Unit) {
+        val r = object : Runnable {
+            override fun run() {
+                pipTransitionRunnables.remove(this)
+                block()
+            }
+        }
+        pipTransitionRunnables.add(r)
+        mainHandler.postDelayed(r, delayMs)
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -86,8 +173,10 @@ class MainActivity : ComponentActivity() {
         val app = application as NbanbeApplication
         settingsRepository = app.settingsRepository
         engineManager = app.geckoEngineManager
+        touchSlopPx = ViewConfiguration.get(this).scaledTouchSlop.toFloat().coerceAtLeast(16f)
 
         requestNotificationPermissionIfNeeded()
+        scheduleDailySilentUpdateCheck()
 
         val initialUrl = extractIncomingYouTubeUrl(intent)
         engineManager.initialize(initialUrl)
@@ -119,7 +208,14 @@ class MainActivity : ComponentActivity() {
                 val miniSession by engineManager.miniSession.collectAsState()
                 val obscuredSession by engineManager.obscuredSession.collectAsState()
                 val navState by engineManager.navigationState.collectAsState()
-                val mediaState by engineManager.mediaState.collectAsState()
+                // Strip per-second position/duration ticks from Compose UI state to prevent
+                // ~60 unnecessary full-screen recompositions per minute during video playback.
+                val uiMediaStateFlow = remember(engineManager) {
+                    engineManager.mediaState
+                        .map { it.copy(positionSeconds = 0.0, durationSeconds = 0.0) }
+                        .distinctUntilChanged()
+                }
+                val mediaState by uiMediaStateFlow.collectAsState(initial = MediaPlaybackState())
                 val debugState by engineManager.debugState.collectAsState()
                 val settings by settingsRepository.settingsFlow.collectAsState(initial = BrowserSettings())
                 val isUpdatingExtension by engineManager.isUpdatingExtension.collectAsState()
@@ -130,8 +226,17 @@ class MainActivity : ComponentActivity() {
                     applyRefreshRateMode(settings.refreshRateMode)
                 }
 
-                LaunchedEffect(settings, mediaState.isPlaying, mediaState.isActive, isInPipModeState) {
+                LaunchedEffect(settings) {
                     currentSettings = settings
+                }
+
+                LaunchedEffect(
+                    settings.autoPipEnabled,
+                    mediaState.isPlaying,
+                    mediaState.isActive,
+                    mediaState.isShortsPage,
+                    isInPipModeState
+                ) {
                     if (!isInPipModeState) {
                         updateAutoPipParams(
                             shouldAutoEnter = settings.autoPipEnabled &&
@@ -151,6 +256,8 @@ class MainActivity : ComponentActivity() {
                         startPortraitAutoExitSensor()
                     } else {
                         stopPortraitAutoExitSensor()
+                        restoreSystemScreenBrightness()
+                        fullscreenGestureHudState = null
                     }
                     if (!isInPipModeState) {
                         requestedOrientation = if (navState.isFullscreenVideo) {
@@ -171,7 +278,9 @@ class MainActivity : ComponentActivity() {
                         debugState = debugState,
                         debugOverlayEnabled = settings.debugOverlayEnabled,
                         adBlockerSummary = "${settings.installedAdBlockerName} ${settings.installedAdBlockerVersion}",
+                        isInstallingInitialAdBlocker = isUpdatingExtension && settings.installedAdBlockerId.isBlank(),
                         isInPipMode = isInPipModeState,
+                        fullscreenGestureHud = fullscreenGestureHudState,
                         onClearDebugLogs = { engineManager.clearDebugLogs() },
                         onEnterMiniPlayer = { engineManager.enterMiniPlayer() },
                         onExpandMiniPlayer = { engineManager.expandMiniPlayer() },
@@ -185,7 +294,11 @@ class MainActivity : ComponentActivity() {
                             settings = settings,
                             isUpdatingExtension = isUpdatingExtension,
                             sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
-                            onBack = { showSettingsState = false },
+                            backupStatusMessage = backupStatusMessage,
+                            onBack = {
+                                backupStatusMessage = ""
+                                showSettingsState = false
+                            },
                             onShowShortsBottomBarChanged = { enabled ->
                                 lifecycleScope.launch { settingsRepository.setShowShortsBottomBar(enabled) }
                             },
@@ -225,11 +338,20 @@ class MainActivity : ComponentActivity() {
                             onHideAiChanged = { enabled ->
                                 lifecycleScope.launch { settingsRepository.setHideAiFeatures(enabled) }
                             },
+                            onHidePopupsAndShoppingChanged = { enabled ->
+                                lifecycleScope.launch { settingsRepository.setHidePopupsAndShopping(enabled) }
+                            },
+                            onReturnYoutubeDislikeChanged = { enabled ->
+                                lifecycleScope.launch { settingsRepository.setReturnYoutubeDislikeEnabled(enabled) }
+                            },
                             onDebugOverlayChanged = { enabled ->
                                 lifecycleScope.launch { settingsRepository.setDebugOverlayEnabled(enabled) }
                             },
                             onRefreshRateModeSelected = { mode ->
                                 lifecycleScope.launch { settingsRepository.setRefreshRateMode(mode) }
+                            },
+                            onFullscreenGesturesChanged = { enabled ->
+                                lifecycleScope.launch { settingsRepository.setFullscreenGesturesEnabled(enabled) }
                             },
                             onQualitySelected = { quality ->
                                 lifecycleScope.launch { settingsRepository.setPreferredQuality(quality) }
@@ -237,8 +359,17 @@ class MainActivity : ComponentActivity() {
                             onShortsQualitySelected = { quality ->
                                 lifecycleScope.launch { settingsRepository.setPreferredShortsQuality(quality) }
                             },
+                            onDefaultPlaybackSpeedSelected = { speed ->
+                                lifecycleScope.launch { settingsRepository.setDefaultPlaybackSpeed(speed) }
+                            },
+                            onLoopSingleVideoChanged = { enabled ->
+                                lifecycleScope.launch { settingsRepository.setLoopSingleVideo(enabled) }
+                            },
                             onSponsorBlockChanged = { enabled ->
                                 lifecycleScope.launch { settingsRepository.setSponsorBlockEnabled(enabled) }
+                            },
+                            onSponsorBlockCategoryToggled = { categoryKey, enabled ->
+                                lifecycleScope.launch { settingsRepository.toggleSponsorBlockCategory(categoryKey, enabled) }
                             },
                             onShowEndScreenCardsChanged = { enabled ->
                                 lifecycleScope.launch { settingsRepository.setShowEndScreenCards(enabled) }
@@ -261,6 +392,22 @@ class MainActivity : ComponentActivity() {
                             onManualUpdateClick = {
                                 lifecycleScope.launch {
                                     engineManager.ensureAdBlockerInstalled(forceCheck = true)
+                                }
+                            },
+                            onExportSettingsClick = {
+                                backupStatusMessage = ""
+                                exportSettingsLauncher.launch("nbanbe-settings.json")
+                            },
+                            onImportSettingsClick = {
+                                backupStatusMessage = ""
+                                importSettingsLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            onAppUpdateChecked = { availableVersion ->
+                                lifecycleScope.launch {
+                                    settingsRepository.setAppUpdateCheckResult(
+                                        checkedAtMillis = System.currentTimeMillis(),
+                                        availableVersion = availableVersion
+                                    )
                                 }
                             }
                         )
@@ -286,6 +433,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        pendingPauseKeepAlive?.let { mainHandler.removeCallbacks(it) }
+        pendingPauseKeepAlive = null
         applyRefreshRateMode(currentSettings.refreshRateMode)
         if (isInPictureInPictureMode) {
             engineManager.keepPlaybackSessionActive()
@@ -306,9 +455,19 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         stopPortraitAutoExitSensor()
-        // Keep GeckoSession active when entering PiP or background playback
+        // Keep GeckoSession active when entering PiP or background playback (both immediately and
+        // right after GeckoView's own pause lifecycle callbacks settle).
         if (isInPictureInPictureMode || currentSettings.backgroundPlayEnabled) {
             engineManager.keepPlaybackSessionActive()
+            pendingPauseKeepAlive?.let { mainHandler.removeCallbacks(it) }
+            val r = Runnable {
+                pendingPauseKeepAlive = null
+                if (isInPictureInPictureMode || currentSettings.backgroundPlayEnabled) {
+                    engineManager.keepPlaybackSessionActive()
+                }
+            }
+            pendingPauseKeepAlive = r
+            mainHandler.postDelayed(r, 150L)
         }
     }
 
@@ -420,6 +579,10 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipModeState = isInPictureInPictureMode
+        engineManager.isInPipMode = isInPictureInPictureMode
+        cancelPipTransitionRunnables()
+        val resumeGen = engineManager.userPauseGeneration
+
         if (isInPictureInPictureMode) {
             mainHandler.removeCallbacks(pipKeepAliveRunnable)
             mainHandler.postDelayed(pipKeepAliveRunnable, 3000L)
@@ -440,18 +603,21 @@ class MainActivity : ComponentActivity() {
                 engineManager.exitFullscreen()
             }
             if (shouldResume) {
-                window.decorView.postDelayed({
-                    if (isInPictureInPictureMode) {
+                postPipTransitionDelayed(160L) {
+                    if (isInPictureInPictureMode && engineManager.userPauseGeneration == resumeGen) {
                         engineManager.keepPlaybackSessionActive()
                         engineManager.play()
                     }
-                }, 160L)
-                window.decorView.postDelayed({
-                    if (isInPictureInPictureMode && !engineManager.mediaState.value.isPlaying) {
+                }
+                postPipTransitionDelayed(480L) {
+                    if (isInPictureInPictureMode &&
+                        engineManager.userPauseGeneration == resumeGen &&
+                        !engineManager.mediaState.value.isPlaying
+                    ) {
                         engineManager.keepPlaybackSessionActive()
                         engineManager.play()
                     }
-                }, 480L)
+                }
             }
         } else {
             mainHandler.removeCallbacks(pipKeepAliveRunnable)
@@ -464,17 +630,22 @@ class MainActivity : ComponentActivity() {
                 // Enable backgroundMode BEFORE disabling videoOnlyMode so YouTube JS auto-pause stays blocked!
                 engineManager.setBackgroundMode(enabled = true, resumeIfPlaying = true)
                 engineManager.setVideoOnlyMode(enabled = false, resumeIfPlaying = true)
-                PlaybackService.startOrUpdate(this)
-                engineManager.play()
-                window.decorView.postDelayed({
+                if (!PlaybackService.isRunning) {
+                    PlaybackService.startOrUpdate(this)
+                }
+                if (engineManager.userPauseGeneration == resumeGen) {
+                    engineManager.play()
+                }
+                postPipTransitionDelayed(250L) {
                     if (!isInPictureInPictureMode &&
                         !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
-                        currentSettings.backgroundPlayEnabled
+                        currentSettings.backgroundPlayEnabled &&
+                        engineManager.userPauseGeneration == resumeGen
                     ) {
                         engineManager.setBackgroundMode(enabled = true, resumeIfPlaying = true)
                         engineManager.play()
                     }
-                }, 250L)
+                }
             } else {
                 // Returning from PiP back to full app (including Shorts & Mini->PiP->Expand!) ->
                 // keep session active and resume playback cleanly so SurfaceView never stalls gray/paused.
@@ -482,21 +653,25 @@ class MainActivity : ComponentActivity() {
                 engineManager.setBackgroundMode(enabled = false, resumeIfPlaying = false)
                 engineManager.setVideoOnlyMode(enabled = false, resumeIfPlaying = wasPlayingOrActive)
                 if (wasPlayingOrActive) {
-                    window.decorView.postDelayed({
-                        if (!isInPictureInPictureMode && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    postPipTransitionDelayed(220L) {
+                        if (!isInPictureInPictureMode &&
+                            lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                            engineManager.userPauseGeneration == resumeGen
+                        ) {
                             engineManager.keepPlaybackSessionActive()
                             engineManager.play()
                         }
-                    }, 220L)
-                    window.decorView.postDelayed({
+                    }
+                    postPipTransitionDelayed(520L) {
                         if (!isInPictureInPictureMode &&
                             lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                            engineManager.userPauseGeneration == resumeGen &&
                             !engineManager.mediaState.value.isPlaying
                         ) {
                             engineManager.keepPlaybackSessionActive()
                             engineManager.play()
                         }
-                    }, 520L)
+                    }
                 }
             }
         }
@@ -598,18 +773,190 @@ class MainActivity : ComponentActivity() {
             combine(
                 engineManager.mediaState,
                 settingsRepository.settingsFlow
-            ) { media, settings -> Pair(media, settings) }
-                .collect { (media, settings) ->
-                    if (settings.backgroundPlayEnabled && (media.isPlaying || (media.isShortsPage && media.isActive))) {
-                        PlaybackService.startOrUpdate(this@MainActivity)
-                    } else if (!settings.backgroundPlayEnabled || (!media.isActive && !media.isPlaying)) {
+            ) { media, settings ->
+                val shouldStart = settings.backgroundPlayEnabled &&
+                    (media.isPlaying || (media.isActive && (media.isWatchPage || media.isShortsPage)))
+                Pair(settings.backgroundPlayEnabled, shouldStart)
+            }
+                .distinctUntilChanged()
+                .collect { (backgroundPlayEnabled, shouldStart) ->
+                    if (shouldStart) {
+                        if (!PlaybackService.isRunning) {
+                            PlaybackService.startOrUpdate(this@MainActivity)
+                        }
+                    } else if (!backgroundPlayEnabled) {
                         PlaybackService.stop(this@MainActivity)
                     }
+                    // When backgroundPlayEnabled is true and playback pauses/transitions,
+                    // let PlaybackService manage its own 5s debounced shutdown so transient
+                    // onDeactivated gaps in PiP/background never kill the foreground service.
                 }
         }
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val gestureEligible = isImmersiveFullscreen &&
+            !isInPipModeState &&
+            currentSettings.fullscreenGesturesEnabled &&
+            !showSettingsState &&
+            engineManager.activePrompt.value == null
+
+        if (!gestureEligible) {
+            swipeTrackMode = SwipeTrackMode.NONE
+            return super.dispatchTouchEvent(ev)
+        }
+
+        val viewW = window.decorView.width.toFloat().coerceAtLeast(1f)
+        val viewH = window.decorView.height.toFloat().coerceAtLeast(1f)
+
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                swipeDownX = ev.x
+                swipeDownY = ev.y
+                val inSafeY = ev.y in (viewH * 0.16f)..(viewH * 0.80f)
+                // Restrict to outer 25% edges so the center 50% stays free for YouTube swipe-up & scrolling
+                val inSideZone = ev.x < viewW * 0.25f || ev.x > viewW * 0.75f
+                swipeTrackMode = if (inSafeY && inSideZone) SwipeTrackMode.NONE else SwipeTrackMode.IGNORED
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (swipeTrackMode == SwipeTrackMode.BRIGHTNESS || swipeTrackMode == SwipeTrackMode.VOLUME) {
+                    scheduleHideFullscreenGestureHud()
+                }
+                swipeTrackMode = SwipeTrackMode.IGNORED
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = ev.x - swipeDownX
+                val dy = ev.y - swipeDownY
+                if (swipeTrackMode == SwipeTrackMode.NONE) {
+                    if (abs(dx) > touchSlopPx && abs(dx) >= abs(dy)) {
+                        swipeTrackMode = SwipeTrackMode.IGNORED
+                    } else if (abs(dy) > touchSlopPx * 1.4f && abs(dy) > abs(dx) * 1.6f) {
+                        swipeTrackMode = if (swipeDownX < viewW * 0.5f) {
+                            swipeStartBrightness = readCurrentScreenBrightness()
+                            SwipeTrackMode.BRIGHTNESS
+                        } else {
+                            swipeStartVolumeFloat = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+                            SwipeTrackMode.VOLUME
+                        }
+                        // Cancel the in-progress touch in GeckoView so no accidental tap/drawer triggers
+                        val cancelEv = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
+                        super.dispatchTouchEvent(cancelEv)
+                        cancelEv.recycle()
+                        swipeDownY = ev.y
+                    }
+                }
+                if (swipeTrackMode == SwipeTrackMode.BRIGHTNESS) {
+                    val deltaFraction = (swipeDownY - ev.y) / (viewH * 0.62f)
+                    val target = (swipeStartBrightness + deltaFraction).coerceIn(0.01f, 1.0f)
+                    applyWindowScreenBrightness(target)
+                    showFullscreenGestureHud(FullscreenGestureKind.BRIGHTNESS, (target * 100f).roundToInt())
+                    return true
+                } else if (swipeTrackMode == SwipeTrackMode.VOLUME) {
+                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    val deltaSteps = ((swipeDownY - ev.y) / (viewH * 0.62f)) * maxVol
+                    val targetVol = (swipeStartVolumeFloat + deltaSteps).roundToInt().coerceIn(0, maxVol)
+                    val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    if (targetVol != currentVol) {
+                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                    }
+                    val pct = ((targetVol.toFloat() / maxVol.toFloat()) * 100f).roundToInt()
+                    showFullscreenGestureHud(FullscreenGestureKind.VOLUME, pct)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val consumed = swipeTrackMode == SwipeTrackMode.BRIGHTNESS || swipeTrackMode == SwipeTrackMode.VOLUME
+                swipeTrackMode = SwipeTrackMode.NONE
+                if (consumed) {
+                    scheduleHideFullscreenGestureHud()
+                    return true
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun readCurrentScreenBrightness(): Float {
+        val currentAttr = window.attributes.screenBrightness
+        if (currentAttr in 0f..1f) return currentAttr
+        return runCatching {
+            val sysVal = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+            (sysVal / 255f).coerceIn(0.05f, 1.0f)
+        }.getOrDefault(0.5f)
+    }
+
+    private fun applyWindowScreenBrightness(value: Float) {
+        val attrs = window.attributes
+        attrs.screenBrightness = value.coerceIn(0.01f, 1.0f)
+        window.attributes = attrs
+    }
+
+    private fun restoreSystemScreenBrightness() {
+        val attrs = window.attributes
+        if (attrs.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+            attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            window.attributes = attrs
+        }
+    }
+
+    private fun showFullscreenGestureHud(kind: FullscreenGestureKind, percent: Int) {
+        hideGestureHudRunnable?.let { mainHandler.removeCallbacks(it) }
+        hideGestureHudRunnable = null
+        fullscreenGestureHudState = FullscreenGestureHudState(kind, percent.coerceIn(0, 100))
+    }
+
+    private fun scheduleHideFullscreenGestureHud() {
+        hideGestureHudRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            hideGestureHudRunnable = null
+            fullscreenGestureHudState = null
+        }
+        hideGestureHudRunnable = r
+        mainHandler.postDelayed(r, 700L)
+    }
+
+    private fun scheduleDailySilentUpdateCheck() {
+        lifecycleScope.launch {
+            delay(8000L)
+            val current = settingsRepository.getCurrentSettings()
+            val now = System.currentTimeMillis()
+            val dayMs = 24L * 60L * 60L * 1000L
+            if (now - current.lastAppUpdateCheckMillis < dayMs) {
+                // Clear stale badge if user already updated to that version
+                if (current.availableAppUpdateVersion.isNotBlank() &&
+                    AppUpdateChecker.compareVersions(current.availableAppUpdateVersion, BuildConfig.ACTIVE_VERSION) <= 0
+                ) {
+                    settingsRepository.setAppUpdateCheckResult(current.lastAppUpdateCheckMillis, "")
+                }
+                return@launch
+            }
+            when (
+                val result = AppUpdateChecker.checkLatestRelease(
+                    githubRepo = BuildConfig.GITHUB_REPO,
+                    currentVersion = BuildConfig.ACTIVE_VERSION
+                )
+            ) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    settingsRepository.setAppUpdateCheckResult(now, result.release.latestVersion)
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    settingsRepository.setAppUpdateCheckResult(now, "")
+                }
+                is UpdateCheckResult.Error -> {
+                    // Retry on next launch without updating lastAppUpdateCheckMillis
+                }
+            }
+        }
+    }
+
     override fun onDestroy() {
+        engineManager.isInPipMode = false
+        restoreSystemScreenBrightness()
+        hideGestureHudRunnable?.let { mainHandler.removeCallbacks(it) }
+        hideGestureHudRunnable = null
+        cancelPipTransitionRunnables()
+        pendingPauseKeepAlive?.let { mainHandler.removeCallbacks(it) }
+        pendingPauseKeepAlive = null
         mainHandler.removeCallbacks(pipKeepAliveRunnable)
         stopPortraitAutoExitSensor()
         engineManager.onShareRequested = null

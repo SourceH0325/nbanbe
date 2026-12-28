@@ -264,14 +264,17 @@ fun DebugOverlay(
             HorizontalDivider(color = Color(0x33FFFFFF))
 
             // Live event & error log stream (newest first)
+            val reversedLogs = remember(debugState.logs) { debugState.logs.asReversed() }
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 56.dp, max = 148.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                val reversed = debugState.logs.asReversed()
-                items(reversed) { entry ->
+                items(
+                    items = reversedLogs,
+                    key = { it.id }
+                ) { entry ->
                     val color = when (entry.level) {
                         DebugLogLevel.ERROR -> Color(0xFFFF6B6B)
                         DebugLogLevel.WARN -> Color(0xFFFFD54F)
