@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
     private var pendingPortraitExit: Runnable? = null
     private var hideGestureHudRunnable: Runnable? = null
     private val pipTransitionRunnables = mutableListOf<Runnable>()
+    private val backgroundTransitionRunnables = mutableListOf<Runnable>()
     private var pendingPauseKeepAlive: Runnable? = null
 
     // Fullscreen left=brightness / right=volume swipe gesture state
@@ -152,6 +153,24 @@ class MainActivity : ComponentActivity() {
             }
         }
         pipTransitionRunnables.add(r)
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun cancelBackgroundTransitionRunnables() {
+        for (r in backgroundTransitionRunnables) {
+            mainHandler.removeCallbacks(r)
+        }
+        backgroundTransitionRunnables.clear()
+    }
+
+    private fun postBackgroundTransitionDelayed(delayMs: Long, block: () -> Unit) {
+        val r = object : Runnable {
+            override fun run() {
+                backgroundTransitionRunnables.remove(this)
+                block()
+            }
+        }
+        backgroundTransitionRunnables.add(r)
         mainHandler.postDelayed(r, delayMs)
     }
 
@@ -424,15 +443,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        cancelBackgroundTransitionRunnables()
         if (isInPictureInPictureMode) {
             engineManager.keepPlaybackSessionActive()
-        } else {
-            engineManager.setBackgroundMode(enabled = false, resumeIfPlaying = false)
         }
     }
 
     override fun onResume() {
         super.onResume()
+        cancelBackgroundTransitionRunnables()
         pendingPauseKeepAlive?.let { mainHandler.removeCallbacks(it) }
         pendingPauseKeepAlive = null
         applyRefreshRateMode(currentSettings.refreshRateMode)
@@ -447,7 +466,7 @@ class MainActivity : ComponentActivity() {
         // Never allow normal foreground screen to remain stuck in video-only mode,
         // while preserving playback if we just returned from PiP or background.
         if (engineManager.miniSession.value == null) {
-            val shouldResume = engineManager.wasRecentlyPlaying(2500L)
+            val shouldResume = engineManager.wasRecentlyPlaying(3500L)
             engineManager.setVideoOnlyMode(enabled = false, resumeIfPlaying = shouldResume)
         }
     }
@@ -455,10 +474,16 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         stopPortraitAutoExitSensor()
-        // Keep GeckoSession active when entering PiP or background playback (both immediately and
-        // right after GeckoView's own pause lifecycle callbacks settle).
+        // Arm background guard and keep GeckoSession active BEFORE Android 12+ Auto-PiP
+        // (which skips onUserLeaveHint) or background transition lets GeckoView/YouTube pause.
         if (isInPictureInPictureMode || currentSettings.backgroundPlayEnabled) {
+            val shouldResume = engineManager.wasRecentlyPlaying(3500L)
             engineManager.keepPlaybackSessionActive()
+            if (currentSettings.backgroundPlayEnabled &&
+                (shouldResume || engineManager.mediaState.value.isActive)
+            ) {
+                engineManager.setBackgroundMode(enabled = true, resumeIfPlaying = shouldResume)
+            }
             pendingPauseKeepAlive?.let { mainHandler.removeCallbacks(it) }
             val r = Runnable {
                 pendingPauseKeepAlive = null
@@ -473,10 +498,39 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (currentSettings.backgroundPlayEnabled &&
-            (engineManager.mediaState.value.isPlaying || engineManager.mediaState.value.isActive)
-        ) {
-            engineManager.setBackgroundMode(enabled = true, resumeIfPlaying = engineManager.mediaState.value.isPlaying)
+        cancelBackgroundTransitionRunnables()
+        if (isInPictureInPictureMode) {
+            engineManager.keepPlaybackSessionActive()
+            return
+        }
+        val shouldResume = engineManager.wasRecentlyPlaying(4000L)
+        val hasActiveMedia = shouldResume || engineManager.mediaState.value.isActive
+        if (currentSettings.backgroundPlayEnabled && hasActiveMedia) {
+            val resumeGen = engineManager.userPauseGeneration
+            if (!PlaybackService.isRunning) {
+                PlaybackService.startOrUpdate(this)
+            }
+            engineManager.keepPlaybackSessionActive()
+            engineManager.setBackgroundMode(enabled = true, resumeIfPlaying = shouldResume)
+            // GeckoView$Display.onSurfaceDestroyed() forces session.setActive(false) after onStop().
+            // Re-assert active state + priority and recover playback if an unsolicited pause slipped through.
+            val recoveryDelays = longArrayOf(120L, 380L, 850L)
+            for (delayMs in recoveryDelays) {
+                postBackgroundTransitionDelayed(delayMs) {
+                    if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                        currentSettings.backgroundPlayEnabled
+                    ) {
+                        engineManager.keepPlaybackSessionActive()
+                        if (shouldResume &&
+                            engineManager.userPauseGeneration == resumeGen &&
+                            !engineManager.mediaState.value.isPlaying
+                        ) {
+                            engineManager.setBackgroundMode(enabled = true, resumeIfPlaying = true)
+                            engineManager.play()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -584,9 +638,10 @@ class MainActivity : ComponentActivity() {
         val resumeGen = engineManager.userPauseGeneration
 
         if (isInPictureInPictureMode) {
+            cancelBackgroundTransitionRunnables()
             mainHandler.removeCallbacks(pipKeepAliveRunnable)
             mainHandler.postDelayed(pipKeepAliveRunnable, 3000L)
-            val shouldResume = engineManager.wasRecentlyPlaying(3000L)
+            val shouldResume = engineManager.wasRecentlyPlaying(4000L)
             showSettingsState = false
             updateSystemBarsForFullscreen(false)
             // Handle Android 12+ Auto-PiP when entering directly from Mini Player:
@@ -618,32 +673,51 @@ class MainActivity : ComponentActivity() {
                         engineManager.play()
                     }
                 }
+                postPipTransitionDelayed(950L) {
+                    if (isInPictureInPictureMode &&
+                        engineManager.userPauseGeneration == resumeGen &&
+                        !engineManager.mediaState.value.isPlaying
+                    ) {
+                        engineManager.keepPlaybackSessionActive()
+                        engineManager.play()
+                    }
+                }
             }
         } else {
             mainHandler.removeCallbacks(pipKeepAliveRunnable)
             // If lifecycle is CREATED (not STARTED/RESUMED), user tapped the PiP 'X' close button
             // rather than expanding back to the app -> seamlessly continue as background audio!
             val closedPipWithX = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            val wasPlayingOrActive =
-                engineManager.wasRecentlyPlaying(3500L) || engineManager.mediaState.value.isActive
+            val shouldResume = engineManager.wasRecentlyPlaying(4000L)
             if (closedPipWithX && currentSettings.backgroundPlayEnabled) {
                 // Enable backgroundMode BEFORE disabling videoOnlyMode so YouTube JS auto-pause stays blocked!
-                engineManager.setBackgroundMode(enabled = true, resumeIfPlaying = true)
-                engineManager.setVideoOnlyMode(enabled = false, resumeIfPlaying = true)
-                if (!PlaybackService.isRunning) {
-                    PlaybackService.startOrUpdate(this)
+                engineManager.keepPlaybackSessionActive()
+                engineManager.setBackgroundMode(enabled = true, resumeIfPlaying = shouldResume)
+                engineManager.setVideoOnlyMode(enabled = false, resumeIfPlaying = shouldResume)
+                if (shouldResume || engineManager.mediaState.value.isActive) {
+                    if (!PlaybackService.isRunning) {
+                        PlaybackService.startOrUpdate(this)
+                    }
                 }
-                if (engineManager.userPauseGeneration == resumeGen) {
+                if (shouldResume && engineManager.userPauseGeneration == resumeGen) {
                     engineManager.play()
                 }
-                postPipTransitionDelayed(250L) {
-                    if (!isInPictureInPictureMode &&
-                        !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
-                        currentSettings.backgroundPlayEnabled &&
-                        engineManager.userPauseGeneration == resumeGen
-                    ) {
-                        engineManager.setBackgroundMode(enabled = true, resumeIfPlaying = true)
-                        engineManager.play()
+                val bgRecoveryDelays = longArrayOf(180L, 480L, 900L)
+                for (delayMs in bgRecoveryDelays) {
+                    postPipTransitionDelayed(delayMs) {
+                        if (!isInPictureInPictureMode &&
+                            !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                            currentSettings.backgroundPlayEnabled
+                        ) {
+                            engineManager.keepPlaybackSessionActive()
+                            if (shouldResume &&
+                                engineManager.userPauseGeneration == resumeGen &&
+                                !engineManager.mediaState.value.isPlaying
+                            ) {
+                                engineManager.setBackgroundMode(enabled = true, resumeIfPlaying = true)
+                                engineManager.play()
+                            }
+                        }
                     }
                 }
             } else {
@@ -651,8 +725,8 @@ class MainActivity : ComponentActivity() {
                 // keep session active and resume playback cleanly so SurfaceView never stalls gray/paused.
                 engineManager.keepPlaybackSessionActive()
                 engineManager.setBackgroundMode(enabled = false, resumeIfPlaying = false)
-                engineManager.setVideoOnlyMode(enabled = false, resumeIfPlaying = wasPlayingOrActive)
-                if (wasPlayingOrActive) {
+                engineManager.setVideoOnlyMode(enabled = false, resumeIfPlaying = shouldResume)
+                if (shouldResume) {
                     postPipTransitionDelayed(220L) {
                         if (!isInPictureInPictureMode &&
                             lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
@@ -955,6 +1029,7 @@ class MainActivity : ComponentActivity() {
         hideGestureHudRunnable?.let { mainHandler.removeCallbacks(it) }
         hideGestureHudRunnable = null
         cancelPipTransitionRunnables()
+        cancelBackgroundTransitionRunnables()
         pendingPauseKeepAlive?.let { mainHandler.removeCallbacks(it) }
         pendingPauseKeepAlive = null
         mainHandler.removeCallbacks(pipKeepAliveRunnable)

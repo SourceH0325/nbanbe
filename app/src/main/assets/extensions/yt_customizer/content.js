@@ -43,6 +43,7 @@
   let allowExplicitPause = false;
   let explicitlyPausedByUser = false;
   let playbackGuardWatchdogTimer = null;
+  let transitionAutoResumeCount = 0;
   let lastUserGestureTime = 0;
   let miniTransitionProtectUntil = 0;
   let origMediaPause = null;
@@ -220,7 +221,8 @@
   //    ALWAYS allows pause in normal mode, on user gesture, or via native Pause!
   // ---------------------------------------------------------------------------
   function installMediaPauseGuard() {
-    const markUserGesture = () => {
+    const markUserGesture = (event) => {
+      if (!event || !event.isTrusted) return;
       lastUserGestureTime = Date.now();
     };
     window.addEventListener("pointerdown", markUserGesture, true);
@@ -239,16 +241,17 @@
           origMediaPause = mediaProto.pause;
           const guardedPause = exportFunction(function () {
             const now = Date.now();
-            // During Mini Player transition (logo/channel tap), block unsolicited YouTube SPA/focus pause!
+            // During PiP/MiniPlayer/Background transition window, block unsolicited YouTube/focus pause!
             if (now < miniTransitionProtectUntil && !allowExplicitPause) {
               return undefined;
             }
             const protectAutoPause = videoOnlyMode || (backgroundMode && settings.backgroundPlayEnabled);
-            if (!protectAutoPause || allowExplicitPause || (now - lastUserGestureTime < 1500)) {
-              return origMediaPause.call(this);
+            // In PiP, Mini Player (web controls hidden), and Background Audio, only explicit native
+            // MEDIA_COMMAND("pause") (allowExplicitPause=true) may pause playback.
+            if (protectAutoPause && !allowExplicitPause) {
+              return undefined;
             }
-            // Ignore unsolicited automatic JS pause while in PiP, Mini Player, or Background Audio
-            return undefined;
+            return origMediaPause.call(this);
           }, window);
           Object.defineProperty(mediaProto, "pause", {
             configurable: true,
@@ -3212,6 +3215,7 @@
         isWatchPage: isWatch,
         isShortsPage: isShorts,
         isPlaying: activeVideo ? !activeVideo.paused && !activeVideo.ended : false,
+        explicitlyPausedByUser: !!explicitlyPausedByUser,
         title: title,
         videoId: extractVideoId() || "",
         durationSeconds: activeVideo && isFinite(activeVideo.duration) ? activeVideo.duration : 0,
@@ -3315,6 +3319,8 @@
       };
 
       video.addEventListener("loadstart", () => {
+        explicitlyPausedByUser = false;
+        transitionAutoResumeCount = 0;
         clearFullscreenAutonavState();
         autonavDrawerDismissedKey = "";
         invalidateContentBoxCache();
@@ -3359,14 +3365,14 @@
           !allowExplicitPause &&
           video.paused &&
           !video.ended &&
-          video.currentTime < 1.5 &&
-          (Date.now() - lastUserGestureTime > 2000)
+          video.currentTime < 1.5
         ) {
           video.play().catch(() => {});
         }
       });
       video.addEventListener("playing", () => {
         explicitlyPausedByUser = false;
+        transitionAutoResumeCount = 0;
         clearFullscreenAutonavState();
         autonavDrawerDismissedKey = "";
         stopAdDelayMonitor();
@@ -3413,10 +3419,51 @@
         updateEndScreenOverlay(video);
       });
       video.addEventListener("pause", () => {
-        if (Date.now() - lastUserGestureTime < 1500 && !video.ended) {
+        const now = Date.now();
+        const guardActive = videoOnlyMode || (backgroundMode && settings.backgroundPlayEnabled);
+        if (
+          !guardActive &&
+          now >= miniTransitionProtectUntil &&
+          now - lastUserGestureTime < 1500 &&
+          !video.ended
+        ) {
           explicitlyPausedByUser = true;
         }
         reportVideoState(video);
+        // If GeckoView/YouTube bypassed the JS pause() wrapper (e.g. C++ MediaSession or
+        // fullscreen exit) during a PiP/background transition, immediately recover playback.
+        if (
+          (guardActive || now < miniTransitionProtectUntil) &&
+          !allowExplicitPause &&
+          !explicitlyPausedByUser &&
+          !video.ended &&
+          now < miniTransitionProtectUntil &&
+          transitionAutoResumeCount < 4
+        ) {
+          transitionAutoResumeCount++;
+          const attemptResume = () => {
+            const active = getActiveVideo() || video;
+            if (
+              active &&
+              active.paused &&
+              !active.ended &&
+              !explicitlyPausedByUser &&
+              !allowExplicitPause &&
+              (videoOnlyMode || (backgroundMode && settings.backgroundPlayEnabled) || Date.now() < miniTransitionProtectUntil)
+            ) {
+              active.play().catch(() => {
+                try {
+                  const player = getUnwrappedPlayer();
+                  if (player && typeof player.playVideo === "function") {
+                    player.playVideo();
+                  }
+                } catch (_) {}
+              });
+            }
+          };
+          setTimeout(attemptResume, 80);
+          setTimeout(attemptResume, 280);
+        }
       });
       video.addEventListener("ended", () => {
         if (settings.loopSingleVideo && location.pathname === "/watch") {
@@ -3437,6 +3484,17 @@
         }
       });
     });
+  }
+
+  function triggerVideoOnlyRelayout() {
+    if (!videoOnlyMode) return;
+    try {
+      window.dispatchEvent(new Event("resize"));
+      const player = getUnwrappedPlayer();
+      if (player && typeof player.setSize === "function") {
+        player.setSize();
+      }
+    } catch (_) {}
   }
 
   function triggerPlayerRelayout(attempt) {
@@ -3510,8 +3568,7 @@
           video.paused &&
           !video.ended &&
           !explicitlyPausedByUser &&
-          !allowExplicitPause &&
-          (Date.now() - lastUserGestureTime > 2000)
+          !allowExplicitPause
         ) {
           video.play().catch(() => {
             try {
@@ -3574,22 +3631,48 @@
     videoOnlyMode = !!message.enabled;
     applyRootAttributes();
 
+    const tryResumeProtectedVideo = () => {
+      const video = getActiveVideo();
+      if (video && video.paused && !video.ended && !explicitlyPausedByUser && !allowExplicitPause) {
+        video.play().catch(() => {
+          try {
+            const player = getUnwrappedPlayer();
+            if (player && typeof player.playVideo === "function") {
+              player.playVideo();
+            }
+          } catch (_) {}
+        });
+      }
+    };
+
     if (videoOnlyMode) {
-      cancelHoldSpeedGesture();
+      if (message.resumeIfPlaying) {
+        explicitlyPausedByUser = false;
+        transitionAutoResumeCount = 0;
+        miniTransitionProtectUntil = Date.now() + 3500;
+        lastUserGestureTime = 0;
+      }
       if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
         if (message.resumeIfPlaying) {
-          miniTransitionProtectUntil = Date.now() + 2500;
+          miniTransitionProtectUntil = Date.now() + 3500;
           lastUserGestureTime = 0;
         }
         document.exitFullscreen().catch(() => {});
         setTimeout(() => {
-          if (videoOnlyMode) triggerPlayerRelayout(0);
+          if (videoOnlyMode) {
+            triggerVideoOnlyRelayout();
+            if (message.resumeIfPlaying) tryResumeProtectedVideo();
+          }
         }, 120);
         setTimeout(() => {
-          if (videoOnlyMode) triggerPlayerRelayout(0);
-        }, 320);
+          if (videoOnlyMode) {
+            triggerVideoOnlyRelayout();
+            if (message.resumeIfPlaying) tryResumeProtectedVideo();
+          }
+        }, 360);
       }
       if (location.pathname.startsWith("/shorts/")) {
+        cancelHoldSpeedGesture();
         enforceShortsMiniNormalSpeed();
         setTimeout(() => {
           if (videoOnlyMode) {
@@ -3609,9 +3692,6 @@
           }
         }, 750);
       }
-      if (message.resumeIfPlaying) {
-        explicitlyPausedByUser = false;
-      }
       syncPlaybackGuardWatchdog();
     } else {
       if (!backgroundMode) {
@@ -3621,28 +3701,30 @@
     }
 
     if (videoOnlyMode && message.resumeIfPlaying) {
-      miniTransitionProtectUntil = Date.now() + 2500;
-      lastUserGestureTime = 0;
-      const immediateVideo = getActiveVideo();
-      if (immediateVideo && immediateVideo.paused && !immediateVideo.ended) {
-        immediateVideo.play().catch(() => {});
-      }
+      tryResumeProtectedVideo();
       setTimeout(() => {
-        const video = getActiveVideo();
-        if (videoOnlyMode && video && video.paused && !video.ended) {
-          video.play().catch(() => {});
+        if (videoOnlyMode) {
+          triggerVideoOnlyRelayout();
+          tryResumeProtectedVideo();
         }
       }, 200);
       setTimeout(() => {
-        const video = getActiveVideo();
-        if (videoOnlyMode && video && video.paused && !video.ended) {
-          video.play().catch(() => {});
+        if (videoOnlyMode) {
+          tryResumeProtectedVideo();
         }
-      }, 450);
+      }, 480);
+      setTimeout(() => {
+        if (videoOnlyMode) {
+          triggerVideoOnlyRelayout();
+          tryResumeProtectedVideo();
+        }
+      }, 900);
     } else if (!videoOnlyMode) {
       if (message.resumeIfPlaying) {
         // Protect against unsolicited YouTube resize-pause while returning from PiP or Mini Player
-        miniTransitionProtectUntil = Date.now() + 1800;
+        explicitlyPausedByUser = false;
+        transitionAutoResumeCount = 0;
+        miniTransitionProtectUntil = Date.now() + 2500;
         lastUserGestureTime = 0;
       }
       triggerPlayerRelayout(0);
@@ -3652,18 +3734,18 @@
       if (message.resumeIfPlaying) {
         setTimeout(() => {
           const video = getActiveVideo();
-          if (video && video.paused && !video.ended) {
+          if (video && video.paused && !video.ended && !explicitlyPausedByUser) {
             video.play().catch(() => {});
           }
           syncPlayerUiState();
         }, 180);
         setTimeout(() => {
           const video = getActiveVideo();
-          if (video && video.paused && !video.ended) {
+          if (video && video.paused && !video.ended && !explicitlyPausedByUser) {
             video.play().catch(() => {});
           }
           syncPlayerUiState();
-        }, 450);
+        }, 480);
       }
     }
   }
@@ -3672,18 +3754,25 @@
     backgroundMode = !!message.enabled;
     if (backgroundMode && message.resumeIfPlaying && settings.backgroundPlayEnabled) {
       explicitlyPausedByUser = false;
-      miniTransitionProtectUntil = Date.now() + 2500;
+      transitionAutoResumeCount = 0;
+      miniTransitionProtectUntil = Date.now() + 3500;
       lastUserGestureTime = 0;
-      const immediateVideo = getActiveVideo();
-      if (immediateVideo && immediateVideo.paused && !immediateVideo.ended) {
-        immediateVideo.play().catch(() => {});
-      }
-      setTimeout(() => {
+      const tryResumeBg = () => {
         const video = getActiveVideo();
-        if (backgroundMode && video && video.paused && !video.ended && !explicitlyPausedByUser) {
-          video.play().catch(() => {});
+        if (backgroundMode && video && video.paused && !video.ended && !explicitlyPausedByUser && !allowExplicitPause) {
+          video.play().catch(() => {
+            try {
+              const player = getUnwrappedPlayer();
+              if (player && typeof player.playVideo === "function") {
+                player.playVideo();
+              }
+            } catch (_) {}
+          });
         }
-      }, 220);
+      };
+      tryResumeBg();
+      setTimeout(tryResumeBg, 220);
+      setTimeout(tryResumeBg, 600);
     } else if (!backgroundMode && !videoOnlyMode) {
       explicitlyPausedByUser = false;
     }

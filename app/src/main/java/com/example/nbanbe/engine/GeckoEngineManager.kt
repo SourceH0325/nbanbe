@@ -172,6 +172,8 @@ class GeckoEngineManager(
     @Volatile
     private var lastPlayingAtMs: Long = 0L
     @Volatile
+    private var isExplicitlyPausedByUser: Boolean = false
+    @Volatile
     private var lastGoBackAtMs: Long = 0L
     @Volatile
     private var isDebugOverlayEnabled: Boolean = false
@@ -602,13 +604,21 @@ class GeckoEngineManager(
     // -------------------------------------------------------------------------
     // PiP & Lifecycle Helpers
     // -------------------------------------------------------------------------
-    fun wasRecentlyPlaying(windowMs: Long = 2500L): Boolean =
-        _mediaState.value.isPlaying || (SystemClock.elapsedRealtime() - lastPlayingAtMs) < windowMs
+    fun wasRecentlyPlaying(windowMs: Long = 3500L): Boolean {
+        if (isExplicitlyPausedByUser) return false
+        return _mediaState.value.isPlaying || (SystemClock.elapsedRealtime() - lastPlayingAtMs) < windowMs
+    }
 
     fun keepPlaybackSessionActive() {
-        mainHandler.post {
-            mainSession?.setActive(true)
-            miniPlayerSession?.setActive(true)
+        runOnMain {
+            mainSession?.let { session ->
+                session.setActive(true)
+                session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+            }
+            miniPlayerSession?.let { session ->
+                session.setActive(true)
+                session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+            }
         }
     }
 
@@ -663,6 +673,8 @@ class GeckoEngineManager(
     // Media Controls (GeckoView MediaSession + yt_customizer fallback)
     // -------------------------------------------------------------------------
     fun play() {
+        isExplicitlyPausedByUser = false
+        lastPlayingAtMs = SystemClock.elapsedRealtime()
         runOnMain {
             keepPlaybackSessionActive()
             sendMediaCommandToExtension("play")
@@ -672,6 +684,7 @@ class GeckoEngineManager(
 
     fun pause() {
         userPauseGeneration++
+        isExplicitlyPausedByUser = true
         runOnMain {
             // Send explicit pause to yt_customizer FIRST so it bypasses the PiP/MiniPlayer auto-pause guard,
             // and invoke GeckoView MediaSession pause immediately if port is unavailable or as fallback after 80ms.
@@ -752,13 +765,14 @@ class GeckoEngineManager(
     }
 
     private fun resyncActiveModesToExtension() {
+        val shouldResume = wasRecentlyPlaying(4000L)
         if (isBackgroundModeActive) {
-            setBackgroundMode(enabled = true, resumeIfPlaying = false)
+            setBackgroundMode(enabled = true, resumeIfPlaying = shouldResume)
         }
         if (isVideoOnlyModeActive) {
             setVideoOnlyMode(
                 enabled = true,
-                resumeIfPlaying = false,
+                resumeIfPlaying = shouldResume,
                 targetUrl = videoOnlyTargetUrl ?: miniWatchUrl ?: _navigationState.value.currentUrl
             )
         }
@@ -893,8 +907,17 @@ class GeckoEngineManager(
                     if (miniPlayerSession != null && !isWatch && !isShorts && stateUrl != miniWatchUrl) {
                         return
                     }
+                    val wasPlayingBefore = _mediaState.value.isPlaying
                     if (isPlaying) {
+                        isExplicitlyPausedByUser = false
                         lastPlayingAtMs = SystemClock.elapsedRealtime()
+                    } else if (isWatch || isShorts) {
+                        if (json.optBoolean("explicitlyPausedByUser", false)) {
+                            isExplicitlyPausedByUser = true
+                        } else if (wasPlayingBefore) {
+                            // Video was actively playing until this instant (e.g. PiP/background transition pause)
+                            lastPlayingAtMs = SystemClock.elapsedRealtime()
+                        }
                     }
                     val title = json.optString("title", "")
                     val videoId = json.optString("videoId", "")
@@ -1234,6 +1257,9 @@ class GeckoEngineManager(
         val sessionSettings = sessionSettingsBuilder.build()
 
         val session = GeckoSession(sessionSettings)
+        if (!isPopup) {
+            session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+        }
 
         session.promptDelegate = createPromptDelegate()
 
@@ -1492,6 +1518,9 @@ class GeckoEngineManager(
 
                 override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
                     if (shouldIgnore(session)) return
+                    if (_mediaState.value.isPlaying && !isExplicitlyPausedByUser) {
+                        lastPlayingAtMs = SystemClock.elapsedRealtime()
+                    }
                     if (activeGeckoMediaSession == mediaSession) {
                         activeGeckoMediaSession = null
                     }
@@ -1515,6 +1544,7 @@ class GeckoEngineManager(
 
                 override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
                     if (shouldIgnore(session)) return
+                    isExplicitlyPausedByUser = false
                     lastPlayingAtMs = SystemClock.elapsedRealtime()
                     activeGeckoMediaSession = mediaSession
                     _mediaState.update { it.copy(isActive = true, isPlaying = true) }
@@ -1522,12 +1552,18 @@ class GeckoEngineManager(
 
                 override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
                     if (shouldIgnore(session)) return
+                    if (_mediaState.value.isPlaying && !isExplicitlyPausedByUser) {
+                        lastPlayingAtMs = SystemClock.elapsedRealtime()
+                    }
                     activeGeckoMediaSession = mediaSession
                     _mediaState.update { it.copy(isPlaying = false) }
                 }
 
                 override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
                     if (shouldIgnore(session)) return
+                    if (_mediaState.value.isPlaying && !isExplicitlyPausedByUser) {
+                        lastPlayingAtMs = SystemClock.elapsedRealtime()
+                    }
                     _mediaState.update { it.copy(isPlaying = false) }
                 }
 
@@ -1537,6 +1573,9 @@ class GeckoEngineManager(
                     state: MediaSession.PositionState
                 ) {
                     if (shouldIgnore(session)) return
+                    if (_mediaState.value.isPlaying) {
+                        lastPlayingAtMs = SystemClock.elapsedRealtime()
+                    }
                     _mediaState.update {
                         it.copy(
                             durationSeconds = state.duration,
